@@ -1,0 +1,11 @@
+{
+  "name": "aidlp-browser-e2e",
+  "private": true,
+  "description": "Headful end-to-end run of the AI DLP extension against a local chat harness",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  }
+}

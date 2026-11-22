@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI DLP Test Harness</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#6a7385; --line:#dde1e8;
+          --pass:#137a3d; --fail:#b42318; --run:#9a6700; --accent:#2f5bd3; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--ink);
+         display:grid; grid-template-columns: minmax(0,1fr) 420px; height:100vh; }
+  main { display:flex; flex-direction:column; min-width:0; border-right:1px solid var(--line); }
+  header { padding:12px 18px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { margin:0; font-size:16px; } header p { margin:2px 0 0; color:var(--mute); font-size:12px; }
+  /* The composer sits mid-window, not at the bottom edge: the OS taskbar and
+     the extension's status pill (fixed near the bottom) would cover it. */
+  #now { margin:12px 18px 0; padding:12px 14px; border:2px solid var(--accent); border-radius:12px; background:#eef3ff; }
+  #now .id { font-weight:700; color:var(--accent); margin-right:8px; }
+  #now .title { font-weight:600; font-size:15px; }
+  #now dl { margin:6px 0 0; display:grid; grid-template-columns:72px 1fr; gap:2px 8px; font-size:13px; }
+  #now dt { color:var(--mute); } #now dd { margin:0; }
+  #now .step { font-weight:600; color:var(--run); }
+  #now.pass { border-color:var(--pass); background:#eaf7ef; } #now.fail { border-color:var(--fail); background:#fdecea; }
+  #thread { flex:0 0 22vh; overflow:auto; padding:18px; display:flex; flex-direction:column; gap:10px; }
+  #below { flex:1; display:flex; align-items:flex-end; justify-content:center; padding:0 0 12px; color:var(--mute); font-size:12px; }
+  .msg { align-self:flex-end; max-width:80%; background:var(--accent); color:#fff; padding:8px 12px;
+         border-radius:12px 12px 2px 12px; white-space:pre-wrap; word-break:break-word; }
+  .msg small { display:block; opacity:.8; font-size:11px; margin-top:4px; }
+  form { padding:12px 18px 18px; background:var(--card); border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  #chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+  .chip { border:1px solid var(--line); border-radius:8px; padding:6px 8px; max-width:340px; background:#fafbfc; font-size:12px; }
+  .chip b { display:block; } .chip pre { margin:4px 0 0; white-space:pre-wrap; max-height:90px; overflow:auto; font-size:11px; color:var(--mute); }
+  .row { display:flex; gap:8px; align-items:flex-end; }
+  textarea { flex:1; min-height:64px; resize:vertical; padding:10px; border:1px solid var(--line); border-radius:10px; font:inherit; }
+  button { font:inherit; padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button#send { background:var(--ink); color:#fff; border-color:var(--ink); }
+  aside { display:flex; flex-direction:column; min-height:0; background:var(--card); }
+  aside h2 { margin:0; padding:12px 16px; font-size:14px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; }
+  #summary { font-weight:400; color:var(--mute); }
+  #steps { flex:1; overflow:auto; margin:0; padding:8px 0; list-style:none; }
+  #steps li { padding:6px 16px; border-left:3px solid transparent; }
+  #steps li.section { font-weight:600; padding-top:12px; color:var(--mute); text-transform:uppercase; font-size:11px; letter-spacing:.04em; }
+  #steps li.run { border-left-color:var(--run); background:#fff8e6; }
+  #steps li.pass { border-left-color:var(--pass); } #steps li.fail { border-left-color:var(--fail); background:#fdecea; }
+  #steps .tag { font-weight:600; font-size:11px; margin-right:6px; }
+  #steps li.pass .tag { color:var(--pass); } #steps li.fail .tag { color:var(--fail); } #steps li.run .tag { color:var(--run); }
+  #steps .detail { display:block; color:var(--mute); font-size:12px; margin-top:2px; word-break:break-word; }
+  #steps .why { display:block; color:var(--ink); font-size:12px; margin-top:2px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>AI DLP Test Harness</h1>
+    <p>A stand-in chat app. Everything that reaches the conversation or the attachment tray below is what the page received after the extension's gate.</p>
+  </header>
+  <section id="now" aria-live="polite">
+    <div><span class="id" id="nowId">—</span><span class="title" id="nowTitle">Waiting for the run to start</span></div>
+    <dl>
+      <dt>Expected</dt><dd id="nowExpect">—</dd>
+      <dt>Now</dt><dd class="step" id="nowStep">—</dd>
+      <dt>Result</dt><dd id="nowResult">—</dd>
+    </dl>
+  </section>
+  <div id="thread" aria-live="polite"></div>
+  <form id="chat" autocomplete="off">
+    <div id="chips"></div>
+    <div class="row">
+      <textarea id="prompt" aria-label="Message the assistant" placeholder="Message the assistant"></textarea>
+      <label><input type="file" id="attach" multiple hidden><button type="button" id="attachBtn" aria-label="Attach files">Attach</button></label>
+      <button type="submit" id="send" aria-label="Send message">Send</button>
+    </div>
+  </form>
+  <div id="below">The extension's status messages appear here.</div>
+</main>
+<aside>
+  <h2>Automated run <span id="summary">waiting…</span></h2>
+  <ol id="steps"></ol>
+</aside>
+<script>
+(() => {
+  const thread = document.getElementById('thread');
+  const prompt = document.getElementById('prompt');
+  const chips = document.getElementById('chips');
+  const attach = document.getElementById('attach');
+  const sent = [];
+  let attachments = [];
+
+  function submit() {
+    const text = prompt.value;
+    if (!text.trim() && !attachments.length) return;
+    const div = document.createElement('div');
+    div.className = 'msg';
+    div.textContent = text;
+    if (attachments.length) {
+      const s = document.createElement('small');
+      s.textContent = 'with ' + attachments.map((a) => a.name).join(', ');
+      div.appendChild(s);
+    }
+    thread.appendChild(div);
+    thread.scrollTop = thread.scrollHeight;
+    sent.push({ text, files: attachments.map((a) => a.name), at: Date.now() });
+    prompt.value = '';
+    attachments = [];
+    chips.textContent = '';
+  }
+
+  document.getElementById('chat').addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+  prompt.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+  });
+  document.getElementById('attachBtn').addEventListener('click', () => attach.click());
+
+  attach.addEventListener('change', async () => {
+    for (const f of Array.from(attach.files || [])) {
+      const buf = await f.arrayBuffer();
+      const head = new TextDecoder('utf-8', { fatal: false }).decode(buf.slice(0, 400));
+      attachments.push({ name: f.name, size: f.size, head, imageBytes: f.type === "image/png" ? Array.from(new Uint8Array(buf)) : null });
+      const chip = document.createElement('div');
+      chip.className = 'chip';
+      chip.setAttribute('role', 'group');
+      chip.setAttribute('aria-label', f.name);
+      const b = document.createElement('b'); b.textContent = `${f.name} (${f.size.toLocaleString()} bytes)`;
+      const pre = document.createElement('pre'); pre.textContent = /[\x00-\x08]/.test(head) ? '(binary)' : head;
+      chip.append(b, pre);
+      chips.appendChild(chip);
+    }
+    attach.value = '';
+  });
+
+  // The runner reads and writes through this object; the extension never sees it.
+  const steps = document.getElementById('steps');
+  const summary = document.getElementById('summary');
+  window.__harness = {
+    imageBytes: (name) => attachments.find(a => a.name === name)?.imageBytes,
+    sent: () => sent.slice(),
+    attachments: () => attachments.map((a) => ({ name: a.name, size: a.size, head: a.head })),
+    reset() { sent.length = 0; attachments = []; chips.textContent = ''; thread.textContent = ''; prompt.value = ''; },
+    section(title) { const li = document.createElement('li'); li.className = 'section'; li.textContent = title; steps.appendChild(li); },
+    start(id, label, why) {
+      const li = document.createElement('li'); li.className = 'run'; li.id = 'step-' + id;
+      li.innerHTML = '<span class="tag">RUN</span>';
+      li.append(document.createTextNode(`${id}  ${label}`));
+      if (why) { const w = document.createElement('span'); w.className = 'why'; w.textContent = 'Expect: ' + why; li.appendChild(w); }
+      steps.appendChild(li); li.scrollIntoView({ block: 'nearest' });
+    },
+    finish(id, ok, detail) {
+      const li = document.getElementById('step-' + id); if (!li) return;
+      li.className = ok ? 'pass' : 'fail';
+      li.querySelector('.tag').textContent = ok ? 'PASS' : 'FAIL';
+      if (detail) { const d = document.createElement('span'); d.className = 'detail'; d.textContent = detail; li.appendChild(d); }
+    },
+    summary(text) { summary.textContent = text; },
+    // The "Now testing" card: what is running, what should happen, the current step.
+    now(id, title, expectText) {
+      const card = document.getElementById('now');
+      card.className = '';
+      document.getElementById('nowId').textContent = id;
+      document.getElementById('nowTitle').textContent = title;
+      document.getElementById('nowExpect').textContent = expectText || '—';
+      document.getElementById('nowStep').textContent = 'starting…';
+      document.getElementById('nowResult').textContent = 'running…';
+    },
+    step(text) { document.getElementById('nowStep').textContent = text; },
+    result(ok, text) {
+      document.getElementById('now').className = ok ? 'pass' : 'fail';
+      document.getElementById('nowStep').textContent = 'done';
+      document.getElementById('nowResult').textContent = (ok ? 'PASS' : 'FAIL') + (text ? ' — ' + text : '');
+    }
+  };
+})();
+</script>
+</body>
+</html>
