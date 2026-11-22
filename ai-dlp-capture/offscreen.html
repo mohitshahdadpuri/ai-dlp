@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!--
+  Hidden helper document.
+
+  It exists for one reason: a MV3 service worker has no URL.createObjectURL, so
+  it cannot hand chrome.downloads a blob. native.js parks the sanitized bytes in
+  IndexedDB and asks this page — which does have DOM APIs — to mint the URL.
+
+  Created on demand and closed again as soon as no job is saving.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AI DLP offscreen</title>
+</head>
+<body>
+  <script src="offscreen.js"></script>
+</body>
+</html>

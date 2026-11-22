@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<!--
+  Toolbar popup. Settings, top to bottom:
+
+    1. prompt scanning — always the local host (native messaging); its health
+       and host name live here, visible whatever the file engine is
+    2. which engine scans FILES — the DLP server, or the local host
+    3. the DLP server (policies, shared history, server-side file scans)
+    4. the role the floating console runs as
+
+  It also carries a standalone "sanitize a file" panel, which is the local
+  host's own feature rather than part of the upload gate: pick any file, get a
+  redacted copy in your downloads.
+
+  No inline script and no inline handlers: MV3's extension-page CSP forbids
+  both, so every listener is wired in popup.js. test/capture-test.js asserts it.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AI DLP</title>
+  <style>
+    :root { --accent: #2563EB; --accent-hover: #1D4ED8; --accent-weak: #EFF4FF;
+            --danger: #B3261E; --line: rgba(0,0,0,.12); --muted: #5f6368; --faint: #9aa0a6; }
+    * { box-sizing: border-box; font-family: -apple-system, "Segoe UI", system-ui, sans-serif; }
+    body { width: 320px; max-height: 580px; overflow-y: auto; margin: 0; padding: 14px;
+           color: #1f2328; background: #fff; font-size: 13px; }
+
+    .hd { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .hd .t { font-weight: 600; font-size: 14px; display: block; }
+    .hd .st { color: var(--faint); font-size: 11px; display: block; }
+    .lead { color: var(--muted); font-size: 11.5px; line-height: 1.5; margin: 6px 0 0; }
+    details.more { margin-top: 8px; }
+    details.more > summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
+
+    .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+           color: var(--faint); font-weight: 600; margin-bottom: 6px; }
+
+    /* Mutually exclusive cards rather than a <select>: each choice changes
+       where the bytes go, so it is worth the height to show both and say what
+       each one means. */
+    .opt { display: flex; gap: 9px; align-items: flex-start; padding: 9px 10px; cursor: pointer;
+           border: 1px solid rgba(0,0,0,.14); border-radius: 9px; margin-bottom: 7px; }
+    .opt:hover { background: #f8f9fa; }
+    .opt input { margin: 2px 0 0; accent-color: var(--accent); flex: 0 0 auto; }
+    .opt .nm { font-weight: 600; display: block; }
+    .opt .ds { color: var(--muted); font-size: 11px; line-height: 1.45; display: block; margin-top: 2px; }
+    .opt.sel { border-color: var(--accent); background: var(--accent-weak); }
+
+    input[type=url], input[type=text], input[type=password], select, textarea {
+      width: 100%; border: 1px solid rgba(0,0,0,.18); border-radius: 7px;
+      padding: 6px 8px; font-size: 12px; background: #fff; color: inherit; font-family: inherit; }
+    textarea { min-height: 54px; resize: vertical; }
+    .admin-card { margin-top: 8px; padding: 10px; border: 1px solid rgba(0,0,0,.12);
+                  border-radius: 9px; background: #f8faff; }
+    .sub-sep { height: 1px; background: rgba(0,0,0,.08); margin: 10px 0; }
+    input.bad { border-color: var(--danger); }
+    input[type=file] { width: 100%; font-size: 11.5px; }
+
+    .row { display: flex; align-items: center; gap: 8px; }
+    .row.between { justify-content: space-between; }
+    .field { margin-top: 8px; }
+    .field > span { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .check { display: flex; gap: 7px; align-items: flex-start; margin-top: 8px;
+             font-size: 11.5px; color: var(--muted); line-height: 1.4; cursor: pointer; }
+    .check input { accent-color: var(--accent); margin: 1px 0 0; flex: 0 0 auto; }
+
+    .hint { color: var(--faint); font-size: 10.5px; line-height: 1.45; margin-top: 5px; }
+    .sep { height: 1px; background: rgba(0,0,0,.08); margin: 13px 0 11px; }
+    .btnrow { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+
+    button { font: inherit; font-size: 11.5px; border-radius: 7px; cursor: pointer;
+             padding: 5px 10px; border: 1px solid rgba(0,0,0,.18); background: #fff; }
+    button:hover { background: #f1f3f4; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { background: var(--accent-hover); }
+    button.primary:disabled { background: var(--accent); }
+    button.link { border: none; background: none; color: var(--muted);
+                  padding: 5px 2px; margin-left: auto; }
+    button.link:hover { color: #1f2328; text-decoration: underline; }
+
+    /* One pill, three states — it is the only place the local host's health is
+       visible, so it has to read at a glance. */
+    .pill { font-size: 10.5px; font-weight: 600; border-radius: 999px;
+            padding: 2px 8px; white-space: nowrap; }
+    .pill.muted { background: #f1f3f4; color: var(--muted); }
+    .pill.ok { background: #e6f4ee; color: #12805c; }
+    .pill.err { background: #fdecee; color: #b3151f; }
+
+    code { font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+           background: #f1f3f4; border-radius: 4px; padding: 1px 4px; word-break: break-all; }
+
+    .msg { margin-top: 11px; font-size: 11.5px; min-height: 15px; line-height: 1.4; }
+    .msg.ok { color: #12805c; }
+    .msg.err { color: #b3151f; }
+
+    .jobs { list-style: none; margin: 8px 0 0; padding: 0; }
+    .jobs .empty { color: var(--faint); font-size: 11px; }
+    .job { border-top: 1px solid rgba(0,0,0,.07); padding: 7px 0; }
+    .job:first-child { border-top: none; }
+    .job .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+    .job .name { font-size: 11.5px; font-weight: 600; overflow: hidden;
+                 text-overflow: ellipsis; white-space: nowrap; }
+    .job .pct { font-size: 10.5px; color: var(--faint); flex: 0 0 auto; }
+    .job .pct.ok { color: #12805c; }
+    .job .pct.err { color: #b3151f; }
+    .job .sub { font-size: 10.5px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+    .bar { height: 3px; border-radius: 999px; background: #eceff1; margin-top: 5px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+
+    .foot { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(0,0,0,.08);
+            color: var(--faint); font-size: 10.5px; line-height: 1.5; }
+
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="hd">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      <path d="M12 2.8 20 6v5.8c0 4.6-3.2 8.1-8 9.9-4.8-1.8-8-5.3-8-9.9V6z" fill="#2563EB"/>
+      <circle cx="12" cy="10.4" r="2" fill="#fff"/>
+      <path d="M12 12v3.4" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <span>
+      <span class="t">AI DLP</span>
+      <span class="st">Data loss prevention for AI tools</span>
+    </span>
+  </div>
+
+  <!-- ==================== this site ====================
+
+       Without this the popup looks identical whether or not anything is
+       watching the page behind it, and an unlisted AI tool is indistinguishable
+       from a covered one. -->
+
+  <div class="row between">
+    <div class="lbl" style="margin:0">This site</div>
+    <span id="sitestatus" class="pill muted">checking…</span>
+  </div>
+  <div class="hint" id="sitehost" style="margin-top:6px">—</div>
+  <div class="hint" id="sitehint"></div>
+
+  <div class="sep"></div>
+
+  <!-- ==================== prompt scanning ====================
+
+       Always the local host, whatever the file engine below says, so its
+       health is shown here unconditionally. -->
+
+  <div class="row between">
+    <div class="lbl" style="margin:0">Prompt scanning</div>
+    <span id="nativestatus" class="pill muted">checking…</span>
+  </div>
+  <p class="lead">
+    Prompts are scanned on this device by the local host: names, addresses
+    and other personal details by the on-device model, ID numbers by pattern
+    checks. Prompt text is never sent to a server.
+  </p>
+  <div class="hint" id="nativehint"></div>
+
+  <details class="more">
+    <summary>Local host settings</summary>
+    <div class="field">
+      <span>Native messaging host name</span>
+      <input type="text" id="hostname" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="btnrow">
+      <button type="button" id="recheck">Recheck host</button>
+      <button type="button" id="copyid" class="link">Copy extension id</button>
+    </div>
+  </details>
+
+  <!-- ==================== file scan engine ==================== -->
+
+  <div class="sep"></div>
+  <div class="lbl">Scan files with</div>
+
+  <label class="opt" data-engine="api">
+    <input type="radio" name="engine" value="api">
+    <span>
+      <span class="nm">DLP server</span>
+      <span class="ds">Uploads the file to the server for a virus/PII verdict.
+        Central logging; the bytes leave this machine.</span>
+    </span>
+  </label>
+
+  <label class="opt" data-engine="native">
+    <input type="radio" name="engine" value="native">
+    <span>
+      <span class="nm">This device</span>
+      <span class="ds">The local host sanitizes the file here. Nothing leaves
+        this machine, and the attachment can be replaced by a redacted copy.</span>
+    </span>
+  </label>
+
+  <!-- ==================== on-device file options ====================
+       Shown only when files are scanned on this device. -->
+
+  <div id="nativebox" hidden>
+    <div class="sep"></div>
+    <div class="lbl">On-device file scanning</div>
+
+    <div class="field">
+      <span>Redaction mode</span>
+      <select id="mode">
+        <option value="mask">mask — replace with ****</option>
+        <option value="label">label — replace with [LABEL]</option>
+        <option value="hash">hash — replace with [LABEL:hash]</option>
+        <option value="remove">remove — delete the value</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <span>When an upload contains sensitive data</span>
+      <select id="onsensitive">
+        <option value="sanitize">upload the sanitized copy</option>
+        <option value="block">block the upload</option>
+        <option value="warn">upload the original and warn me</option>
+      </select>
+    </div>
+
+    <label class="check">
+      <input id="keywords" type="checkbox">
+      <span>Also redact keyword-list matches</span>
+    </label>
+
+    <label class="check">
+      <input id="passthrough" type="checkbox">
+      <span>Pass unsupported files through unchanged (unsafe — they are not
+        redacted, and the gate then treats them as unscanned)</span>
+    </label>
+
+    <label class="check">
+      <input id="archivestrict" type="checkbox">
+      <span>Refuse a whole archive if any entry cannot be scanned (strict — off
+        by default, because the refusal usually ends with the untouched
+        original being uploaded instead)</span>
+    </label>
+
+    <div class="hint">
+      Redactable: text files, Office documents (docx/xlsx/pptx), PDFs with a
+      text layer, and ZIPs entry by entry. Scanned PDFs, images and legacy
+      binaries are refused so an uncleaned file is never handed back.
+      Inside an archive those entries are left as-is and listed for you, and
+      everything readable beside them is still redacted.
+    </div>
+
+    <!-- ---------- standalone sanitize ---------- -->
+
+    <div class="sep"></div>
+    <div class="row between">
+      <div class="lbl" style="margin:0">Sanitize a file</div>
+      <span id="cap" class="hint" style="margin:0">max —</span>
+    </div>
+
+    <input type="file" id="file">
+    <div class="btnrow">
+      <button type="button" id="go" class="primary" disabled>Sanitize &amp; save</button>
+      <button type="button" id="clearjobs" class="link">Clear finished</button>
+    </div>
+    <div class="hint">
+      Saves a redacted copy to your downloads. Runs in the background, so you
+      can close this popup.
+    </div>
+
+    <ul id="jobs" class="jobs"><li class="empty">No jobs yet.</li></ul>
+  </div>
+
+  <!-- ==================== DLP server ==================== -->
+
+  <div class="sep"></div>
+  <div class="lbl">DLP server</div>
+  <p class="lead" style="margin:0 0 7px">
+    Central policies, shared action history, and file scans when
+    <b>DLP server</b> is chosen above. It never sees prompt text. When it
+    cannot be reached, the built-in policies apply.
+  </p>
+  <input type="url" id="apibase" placeholder="http://host:port" autocomplete="off" spellcheck="false">
+  <div class="btnrow">
+    <button type="button" id="test">Test connection</button>
+    <button type="button" id="reset" class="link">Reset to default</button>
+  </div>
+  <div class="hint" id="basehint"></div>
+
+  <!-- ==================== role ==================== -->
+
+  <div class="sep"></div>
+  <div class="lbl">Role</div>
+
+  <label class="opt" data-opt="employee">
+    <input type="radio" name="role" value="employee">
+    <span>
+      <span class="nm">Employee</span>
+      <span class="ds">View applied policies and action history. Read-only.</span>
+    </span>
+  </label>
+
+  <label class="opt" data-opt="admin">
+    <input type="radio" name="role" value="admin">
+    <span>
+      <span class="nm">Admin</span>
+      <span class="ds">Sign in to configure Ollama restrictions, upload rules, and edit policies.</span>
+    </span>
+  </label>
+
+  <div id="adminbox" class="admin-card" hidden>
+    <div class="row between">
+      <div class="lbl" style="margin:0">Admin access</div>
+      <span id="adminstatus" class="pill muted">locked</span>
+    </div>
+
+    <div id="adminloginview">
+      <p class="lead">Sign in to unlock admin console controls on this browser and central server.</p>
+      <div class="field">
+        <span>Admin username</span>
+        <input type="text" id="adminuser" value="admin" autocomplete="username" spellcheck="false">
+      </div>
+      <div class="field">
+        <span>Password or Admin token</span>
+        <input type="password" id="adminpass" placeholder="Enter password or AIDLP_ADMIN_TOKEN" autocomplete="current-password">
+      </div>
+      <div class="btnrow">
+        <button type="button" id="adminlogin" class="primary">Sign in</button>
+      </div>
+    </div>
+
+    <div id="admincontrols" hidden>
+      <div class="hint" id="adminwho" style="margin-top:6px">Signed in as admin.</div>
+      <div class="btnrow">
+        <button type="button" id="opendashboard" class="primary">Open Admin Console</button>
+        <button type="button" id="adminlogout" class="link">Sign out</button>
+      </div>
+
+      <div class="sub-sep"></div>
+      <div class="lbl">Add Ollama restriction</div>
+      <div class="field">
+        <span>Policy name</span>
+        <input type="text" id="polname" placeholder="e.g. Project Codenames">
+      </div>
+      <div class="field">
+        <span>Detector / entity name</span>
+        <input type="text" id="poldetector" placeholder="e.g. ProjectCodename">
+      </div>
+      <div class="field">
+        <span>Placeholder label (optional) &amp; action</span>
+        <div class="row">
+          <input type="text" id="polplaceholder" placeholder="CODENAME">
+          <select id="polaction" style="max-width:110px">
+            <option value="block">block</option>
+            <option value="replace" selected>replace</option>
+            <option value="redact">redact</option>
+            <option value="warn">warn</option>
+            <option value="allow">allow</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <span>Ollama extraction prompt</span>
+        <textarea id="polprompt" placeholder="Describe what Gemma should extract verbatim"></textarea>
+      </div>
+      <div class="field">
+        <span>Example (text | exact value, optional)</span>
+        <input type="text" id="polexample" placeholder="We launch Project Orion next week. | Project Orion">
+      </div>
+      <div class="btnrow">
+        <button type="button" id="poladd" class="primary">Add Ollama rule</button>
+      </div>
+
+      <div class="sub-sep"></div>
+      <div class="lbl">Upload policy file (.json / .txt)</div>
+      <input type="file" id="polfile" accept=".json,.txt">
+      <div class="btnrow">
+        <button type="button" id="polupload">Upload rules</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="msg" id="msg"></div>
+
+  <div class="foot">
+    Role controls what this console offers you. It is stored in the browser and
+    is not an access control — the server decides what it accepts.
+  </div>
+
+  <details style="margin:16px 0">
+    <summary>Experimental request backstop</summary>
+    <label><input id="request-enabled" type="checkbox"> Gate ChatGPT and Claude text send requests</label>
+    <p>Blocks sensitive text, unavailable scans, and unsupported payloads on protected routes. Attachments on those routes may stop working. Reload open tabs after changing this setting. This is not protection against hostile page scripts, workers, or raw audio.</p>
+    <p id="request-status" role="status"></p>
+  </details>
+  <details style="margin:16px 0">
+    <summary>Visual composer discovery</summary>
+    <p>Optional fallback when page structure cannot identify the message box. Screenshots go only to Ollama on this computer, never the text scanner's Tailscale endpoint.</p>
+    <label><input id="visual-enabled" type="checkbox"> Enable local screenshot fallback</label>
+    <p><label>Loopback endpoint <input id="visual-endpoint" value="http://127.0.0.1:11434"></label></p>
+    <p><label>Vision model <input id="visual-model" value="gemma3:4b"></label></p>
+    <button id="visual-save" type="button">Save</button>
+    <button id="visual-check" type="button">Test local vision</button>
+    <p id="visual-status" role="status"></p>
+    <p>Reload the tab after saving. Unsupported requests on ChatGPT and Claude send routes are blocked; raw audio and worker traffic are outside this backstop's coverage.</p>
+  </details>
+  <script src="popup.js"></script>
+  <script src="vision-core.js"></script>
+  <script src="advanced-settings.js"></script>
+</body>
+</html>

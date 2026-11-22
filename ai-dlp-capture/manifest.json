@@ -1,0 +1,66 @@
+{
+  "manifest_version": 3,
+  "name": "AI DLP",
+  "version": "0.0.2",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0rbHKGoQRMzTcb1I8OqR1/nDBTAvbKUQ5lMo5/PSeNQyIS4XOtD1EWq564ACer+/nnLA7wGH00nup8jRuHFm6QN+OPeEmMqhrob0hdE3k8n9BnoYjHzLVvVIMB7yqurJ12LKjzlJEc6qQbxPbgzHC6RbFJ+s5gQ7jaseYxzwzpXgbwhRf+ea4qC8XAxVwOUx+jRR94L7oKSqKmHiYMANqXFFMZsvqehRfsfEB41NRZnDrNaH8dYaq6ze7hGrf+CzP91lYLNvz2WqFUzEyctszrNXgpAiZYjso3X75q5Cu/9h7O5VHINrPrSZxrU8ZskXfeUFKc39iCaSwPthDVOuewIDAQAB",
+  "description": "Data loss prevention for AI tools: scans prompts on this device and masks personal and sensitive data before it is sent. Files are scanned on this device or by the DLP server.",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "AI DLP",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "nativeMessaging",
+    "scripting",
+    "offscreen",
+    "downloads"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://claude.ai/*",
+        "https://claude.com/*",
+        "https://chat.deepseek.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://m365.cloud.microsoft/*",
+        "https://grok.com/*",
+        "https://x.com/*",
+        "https://twitter.com/*"
+      ],
+      "js": [
+        "image-guard.js",
+        "policy.js",
+        "adapters.js",
+        "discovery.js",
+        "vision-core.js",
+        "visual-discovery.js",
+        "panel.js",
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

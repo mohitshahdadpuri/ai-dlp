@@ -1,0 +1,23 @@
+{
+  "name": "ai-dlp-extension",
+  "version": "1.0.0",
+  "description": "AI DLP Chrome extension \u2014 capture, detection, gating and the floating console",
+  "private": true,
+  "scripts": {
+    "test": "node test/guard-test.js && node test/llm-fail-closed-test.js && node test/image-guard-test.js && node test/capture-test.js && node test/discovery-test.js && node test/native-host-test.js && node test/native-text-test.js",
+    "test:native": "node test/native-host-test.js && node test/native-text-test.js",
+    "test:ui": "node test/panel-ui-test.js",
+    "build": "webpack --mode production",
+    "build:dev": "webpack --mode development",
+    "package": "npm run build && cd dist && zip -r ../ai-dlp-extension.zip . -x '*.map'",
+    "test:api": "node test/api-base-test.js"
+  },
+  "license": "ISC",
+  "devDependencies": {
+    "copy-webpack-plugin": "^12.0.2",
+    "jsdom": "^24.0.0",
+    "terser-webpack-plugin": "^5.3.10",
+    "webpack": "^5.90.0",
+    "webpack-cli": "^5.1.4"
+  }
+}
