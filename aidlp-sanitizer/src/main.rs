@@ -188,7 +188,7 @@ fn host_log_write(level: u8, msg: &str) {
     };
     // A panic while logging would poison this, and the panic hook logs too —
     // recovering the guard keeps the crash report itself from being lost.
-    let mut log = match lock.lock() {
+    let log = match lock.lock() {
         Ok(l) => l,
         Err(poisoned) => poisoned.into_inner(),
     };
@@ -1515,23 +1515,6 @@ enum ScanResult {
         path: PathBuf,
         ext:  String,
     },
-    CsvRow {
-        row_index: usize,
-        inner:     Box<ScanResult>,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Flat file-level summary used for the output CSV
-// ---------------------------------------------------------------------------
-
-/// All pattern hits from a ScanResult, flattened.
-struct FileSummary<'a> {
-    file_path:     &'a str,
-    file_type:     &'static str,
-    scan_error:    Option<String>,
-    /// (source, label, matched_text) — empty if no hits
-    hits:          Vec<(&'a str, &'a str, &'a str)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -2142,7 +2125,6 @@ fn append_matches(result: &mut ScanResult, extra: Vec<PatternMatch>) {
         | ScanResult::Email      { matches, .. } => matches.extend(extra),
         ScanResult::BinarySkip   { .. }
         | ScanResult::Unsupported { .. } => {}
-        ScanResult::CsvRow { inner, .. } => append_matches(inner, extra),
     }
 }
 
@@ -2170,7 +2152,6 @@ fn collect_hits(result: &ScanResult) -> Vec<(&str, &str, &str, bool, &str)> {
         }
         ScanResult::BinarySkip   { .. }
         | ScanResult::Unsupported { .. } => vec![],
-        ScanResult::CsvRow { inner, .. } => collect_hits(inner),
     }
 }
 
@@ -2690,7 +2671,6 @@ fn all_matches_flat(result: &ScanResult) -> Vec<(&str, &str, &str)> {
         }
         ScanResult::BinarySkip   { .. }
         | ScanResult::Unsupported { .. } => vec![],
-        ScanResult::CsvRow { inner, .. } => all_matches_flat(inner),
     }
 }
 
@@ -2707,7 +2687,6 @@ fn scan_result_file_type(result: &ScanResult) -> &'static str {
         ScanResult::Email        { .. } => "Email",
         ScanResult::BinarySkip   { .. } => "Binary (skipped)",
         ScanResult::Unsupported { ext, .. } => Box::leak(format!("Unsupported ({})", ext).into_boxed_str()),
-        ScanResult::CsvRow { inner, .. } => scan_result_file_type(inner),
     }
 }
 
@@ -2724,7 +2703,6 @@ fn scan_result_path(result: &ScanResult) -> &Path {
         | ScanResult::Email      { path, .. }
         | ScanResult::BinarySkip   { path }
         | ScanResult::Unsupported  { path, .. } => path,
-        ScanResult::CsvRow { inner, .. } => scan_result_path(inner),
     }
 }
 
@@ -2860,7 +2838,6 @@ fn all_matches_for_display(result: &ScanResult) -> Vec<&PatternMatch> {
         }
         ScanResult::BinarySkip   { .. }
         | ScanResult::Unsupported { .. } => vec![],
-        ScanResult::CsvRow { inner, .. } => all_matches_for_display(inner),
     }
 }
 
@@ -3614,6 +3591,7 @@ fn ooxml_part_role(name: &str) -> PartRole {
 /// Tags, attributes, comments and processing instructions carry no user data,
 /// and rewriting them is how a redactor turns a working file into a corrupt
 /// one. Only what sits between the tags is offered to the pattern set.
+#[cfg(test)]
 fn redact_xml_text_nodes(
     xml: &str,
     ps: &PatternSet,
@@ -3692,6 +3670,7 @@ fn redact_xml_text_nodes_with_detectors(
 /// because `<v>` means different things depending on the cell's type: for a
 /// string cell it is an INDEX into xl/sharedStrings.xml, and for a numeric cell
 /// it has to parse as a number. Masking either in place breaks the sheet.
+#[cfg(test)]
 fn redact_worksheet_xml(
     xml: &str,
     ps: &PatternSet,

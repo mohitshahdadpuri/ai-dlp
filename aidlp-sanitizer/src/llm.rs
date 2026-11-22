@@ -227,6 +227,9 @@ impl LlmConfig {
         if let Some(v) = e("AIDLP_LLM_ENDPOINT") {
             c.endpoint = v;
         }
+        // Compare normalized URLs so a bare Ollama origin and its explicit
+        // /api/chat form cannot be configured as two separate targets.
+        c.endpoint = chat_url(&c.endpoint);
         if let Some(v) = e("AIDLP_LLM_MODEL") {
             c.model = v;
         }
@@ -262,17 +265,20 @@ impl LlmConfig {
         c.connect_timeout_ms = connect_for(&c.endpoint);
         let primary = c.endpoint.clone();
         let primary_model = c.model.clone();
+        let mut seen = std::collections::HashSet::from([primary.clone()]);
         c.fallbacks = fallback_raw
             .into_iter()
-            .map(|(ep, model)| {
+            .filter_map(|(ep, model)| {
                 let endpoint = chat_url(&ep);
-                LlmTarget {
+                if !seen.insert(endpoint.clone()) {
+                    return None;
+                }
+                Some(LlmTarget {
                     connect_timeout_ms: connect_for(&endpoint),
                     model: model.unwrap_or_else(|| primary_model.clone()),
                     endpoint,
-                }
+                })
             })
-            .filter(|t| t.endpoint != primary)
             .collect();
 
         // A zero budget would mean "no timeout" to the HTTP client, which is
@@ -418,6 +424,7 @@ impl LlmDetector {
 
     /// Ask the model for entities in `text`. Never fails: problems come back
     /// as a status with no entities.
+    #[cfg(test)]
     pub fn detect(&self, text: &str) -> LlmResult {
         self.detect_with_custom(text, &[])
     }
@@ -623,6 +630,7 @@ pub fn build_dynamic_schema(custom: &[CustomLlmDetector]) -> Value {
 }
 
 /// The `/api/chat` request.
+#[cfg(test)]
 pub fn request_body(model: &str, system: &str, text: &str) -> Value {
     request_body_with_custom(model, system, text, &[])
 }
@@ -659,6 +667,7 @@ pub fn request_body_with_custom(
 /// The model's answer is a JSON string inside `message.content`. Entities of
 /// an unknown type, empty or one-character values, and duplicates are
 /// dropped; the type is matched case-insensitively and canonicalised.
+#[cfg(test)]
 pub fn parse_reply(reply: &Value) -> Result<Vec<LlmEntity>, String> {
     parse_reply_with_custom(reply, &[])
 }
@@ -995,6 +1004,12 @@ mod tests {
         assert_eq!(env.fallbacks[0].endpoint, "http://10.0.0.9:11434/api/chat");
         let same = LlmConfig::from_sources(Some(&json!({ "endpoint": "http://h:1/api/chat", "fallbacks": ["http://h:1"] })), |_| None);
         assert!(same.fallbacks.is_empty(), "the primary is not its own fallback");
+        let normalized = LlmConfig::from_sources(Some(&json!({
+            "endpoint": "http://h:1",
+            "fallbacks": ["http://h:1/api/chat", "http://backup:1", "http://backup:1/api/chat"]
+        })), |_| None);
+        assert_eq!(normalized.endpoint, "http://h:1/api/chat");
+        assert_eq!(normalized.fallbacks.len(), 1, "normalized endpoints are unique");
     }
 
     #[test]

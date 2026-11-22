@@ -224,6 +224,7 @@ pub const LLM_DETECTORS: [(&str, &str); 14] = [
 /// match that would cut a word in half is skipped ("Ravi" is not redacted
 /// out of "Ravindra"). An empty result means the model invented the value,
 /// and the entity is dropped.
+#[cfg(test)]
 pub fn find_spans(text: &str, value: &str) -> Vec<(usize, usize)> {
     find_spans_for(text, value, "")
 }
