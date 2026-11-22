@@ -1,0 +1,23 @@
+{
+  "name": "ai-dlp-server",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.js",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "start": "node server.js",
+    "test:e2e": "node --test \"test/e2e/*.e2e.js\"",
+    "screenshots": "node scripts/screenshots.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.2.1",
+    "multer": "^2.2.0"
+  },
+  "devDependencies": {
+    "axe-core": "4.10.3",
+    "playwright": "1.63.0"
+  }
+}
