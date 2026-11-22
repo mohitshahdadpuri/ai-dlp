@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="popup.css">
+  <title>File Exchange</title>
+</head>
+<body>
+  <header>
+    <h1>File Exchange</h1>
+    <span id="status" class="status status--muted">connecting…</span>
+  </header>
+
+  <section class="card">
+    <label class="field">
+      <span class="field__label">Host</span>
+      <input id="host" type="text" spellcheck="false" placeholder="127.0.0.1">
+    </label>
+    <label class="field field--port">
+      <span class="field__label">Port</span>
+      <input id="port" type="number" min="1" max="65535" placeholder="8765">
+    </label>
+    <button id="reconnect" class="btn btn--ghost">Reconnect</button>
+  </section>
+
+  <section class="card">
+    <div class="row row--between">
+      <strong>Send a file</strong>
+      <span id="cap" class="hint">max —</span>
+    </div>
+    <input id="file" type="file">
+    <div id="progress" class="progress" hidden><div id="bar" class="progress__bar"></div></div>
+    <button id="upload" class="btn btn--primary" disabled>Upload</button>
+  </section>
+
+  <section class="card">
+    <div class="row row--between">
+      <strong>Files on host</strong>
+      <button id="refresh" class="btn btn--ghost btn--sm">Refresh</button>
+    </div>
+    <ul id="files" class="files"><li class="files__empty">nothing yet</li></ul>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

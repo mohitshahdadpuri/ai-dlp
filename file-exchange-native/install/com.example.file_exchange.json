@@ -1,0 +1,9 @@
+{
+  "name": "com.example.file_exchange",
+  "description": "File Exchange native host",
+  "path": "__EXE_PATH__",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://__EXTENSION_ID__/"
+  ]
+}

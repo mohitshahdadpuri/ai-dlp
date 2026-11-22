@@ -1,0 +1,19 @@
+[package]
+name = "file-exchange-host"
+version = "0.1.0"
+edition = "2021"
+description = "Local HTTP file-exchange server for a browser extension. Configurable size cap (default 500 MB)."
+
+[[bin]]
+name = "file-exchange-host"
+path = "src/main.rs"
+
+[dependencies]
+# Pure-Rust HTTP server, no C toolchain / OpenSSL needed. Streams request bodies
+# and file responses, so a 500 MB transfer never has to sit in memory.
+tiny_http = "0.12"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

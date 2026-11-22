@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI DLP File Scanner</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+
+<header class="bar">
+  <h1>File scanner</h1>
+  <div class="host" id="hostStatus">
+    <span class="dot" id="hostDot"></span>
+    <span id="hostText">Connecting to scanner…</span>
+    <button type="button" class="ghost" id="hostDetailsBtn" hidden>Details</button>
+  </div>
+</header>
+
+<div class="env" id="envPanel" hidden></div>
+
+<main>
+  <section class="intake">
+    <div class="drop" id="drop" tabindex="0" role="button"
+         aria-label="Choose files to scan, or drop them here">
+      <p class="dropTitle">Drop files to scan</p>
+      <p class="dropHint">or click to choose &mdash; PDF, Word, Excel, images, text, archives</p>
+      <input type="file" id="picker" multiple hidden>
+    </div>
+
+    <div class="options">
+      <label class="opt">
+        <input type="checkbox" id="optClassify" checked>
+        Guess the document category
+      </label>
+      <label class="opt num">
+        Category confidence
+        <input type="number" id="optThreshold" value="0.50" min="0.05" max="0.95" step="0.05">
+      </label>
+      <label class="opt num">
+        Minimum OCR confidence
+        <input type="number" id="optMinConf" value="0.50" min="0.05" max="0.95" step="0.05">
+      </label>
+    </div>
+
+    <div class="queueHead" id="queueHead" hidden>
+      <span id="queueCount"></span>
+      <button type="button" class="ghost" id="clearBtn">Clear all</button>
+    </div>
+    <ul class="queue" id="queue"></ul>
+  </section>
+
+  <section class="detail" id="detail">
+    <div class="empty" id="detailEmpty">
+      <p>Scan a file to see what it contains.</p>
+      <p class="sub">Reports open here, and can be saved as JSON, CSV or a printable page.</p>
+    </div>
+    <div id="detailBody" hidden></div>
+  </section>
+</main>
+
+<script src="panel.js"></script>
+</body>
+</html>

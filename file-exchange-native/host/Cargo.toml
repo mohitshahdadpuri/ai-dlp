@@ -1,0 +1,19 @@
+[package]
+name = "fx-native-host"
+version = "0.1.0"
+edition = "2021"
+description = "Native-messaging host for the File Exchange extension. Chunked file transfer over stdio, configurable size cap (default 500 MB)."
+
+[[bin]]
+name = "fx-native-host"
+path = "src/main.rs"
+
+[dependencies]
+# All pure Rust — no C toolchain / OpenSSL needed.
+serde_json = "1"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

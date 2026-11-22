@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "File Exchange Sample",
+  "version": "0.1.0",
+  "description": "Upload and download files to a local Rust host over HTTP. Size cap is read from the host (default 500 MB).",
+  "action": {
+    "default_title": "File Exchange",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ]
+}

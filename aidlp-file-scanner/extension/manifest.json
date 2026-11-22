@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "AI DLP File Scanner",
+  "version": "1.0.0",
+  "description": "Scan local files for sensitive data with the local Rust/OCR scanner, and download the report.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxhAnm6YXOW1UXMRTrCrVQr/1i9gtmRwCdQ08f1keLXc/fsNo45vQtFasvpELnLymTvItsxhTJN0jytphT1SLqSbvuMsWYHNArvfQ6q5mE+mrNjpvE6t9IhEhR2DYXCzzqS7/7p8S7wTBhaW/A/zOY5jyU5MJM8/5n/x4mNu1qpdUZnpSFH7LMNa4M2curTY+NjY7jpj3Tu3L+pKNEkBx1dz7Ho4MNVIa4j/pO/Y6iRYYqBwLlCgZUBhnJddSfgErY+7MQy9LankA29hoYJw4f3+luSNM78ccYVY0FWpdcf9wQXiUg2wNDXCkc6p0hEUJPuW72GZDTbAQtX33thLC1wIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "downloads",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "AI DLP File Scanner"
+  }
+}

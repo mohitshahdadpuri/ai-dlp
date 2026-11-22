@@ -1,0 +1,9 @@
+{
+  "name": "com.aidlp.dlp.scanner",
+  "description": "AI DLP local file scanner host",
+  "path": "dlp-host.bat",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://dadnbcdnbifogohbphgebhaicnhfgkjb/"
+  ]
+}
