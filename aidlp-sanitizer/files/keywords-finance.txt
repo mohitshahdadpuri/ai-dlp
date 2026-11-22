@@ -1,0 +1,12 @@
+invoice
+purchase order
+tax invoice
+gstin
+tds
+net payable
+bank details
+ifsc
+remittance
+credit note
+debit note
+payment terms

@@ -1,0 +1,9 @@
+Meeting notes — platform working group
+
+We reviewed the rollout plan for the next quarter and agreed on three
+priorities: reduce the cold-start time of the scanner, document the
+extraction path for legacy formats, and agree a shared vocabulary for
+severity levels before the next review.
+
+No decisions were recorded on staffing. The group will reconvene after
+the design review and circulate a short summary to the wider team.

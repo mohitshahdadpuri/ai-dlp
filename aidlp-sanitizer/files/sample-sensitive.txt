@@ -1,0 +1,33 @@
+INTERNAL — CUSTOMER ONBOARDING NOTE
+Prepared by: onboarding-desk
+Do not circulate outside the KYC team.
+
+Applicant details
+-----------------
+Name            : Rahul Sharma
+PAN             : ABCPK1234X
+Aadhaar         : 4321 8765 2109
+Passport        : A-1234567
+Email           : rahul.sharma@example.com
+Mobile          : +91-9876543210
+Alternate phone : 98123 45678
+Vehicle         : MH 12 AB 1234
+Handset IMEI    : 356938035643809
+
+Billing
+-------
+GSTIN           : 27ABCPK1234X1ZP
+Card on file    : 4111 1111 1111 1111
+Backup card     : 5425 2334 3010 9903
+Corporate Amex  : 3782 822463 10005
+IBAN            : DE89370400440532013000
+
+Infrastructure notes
+--------------------
+KYC service host : 192.168.10.45
+Staging host     : 10.0.0.7
+Access key       : AKIAIOSFODNN7EXAMPLE
+
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAxGZ9NOTAREALKEYTHISISTESTDATAONLY0000000000000000
+-----END RSA PRIVATE KEY-----
