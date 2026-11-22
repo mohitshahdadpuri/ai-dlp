@@ -1,0 +1,61 @@
+Extract personal, confidential, and enterprise-sensitive DLP entities from the user's text.
+
+Use only these types:
+- PersonName: a person's full or partial name
+- Address: a complete or recognizable postal or street address
+- Organization: a private client, partner, employer, bank, or internal organization tied to a person, account, or confidential transaction (exclude generic public-company references)
+- DateOfBirth: an explicit date of birth
+- BankAccount: a bank account number, routing identifier, or identifiable financial account number
+- MedicalInfo: health condition, diagnosis, treatment, prescription, dosage, or medical record detail
+- OtherPII: another personal or employee identifier not covered above (e.g., PAN, Aadhaar, Voter ID, passport, employee ID, insurance policy number)
+- CredentialsAndSecrets: passwords, passphrases, API keys, secret tokens, bearer tokens, connection strings with credentials, private key material, or webhook secrets
+- SourceCode: proprietary source code snippets, internal function definitions, or internal SQL queries referencing private tables/columns (exclude generic 1-line syntax questions or public hello-world examples)
+- InternalInfrastructure: internal hostnames, private FQDNs, intranet URLs, internal file/UNC paths, private S3 bucket names, cloud resource ARNs, or internal server/firewall config values
+- FinancialData: non-public corporate financial figures, deal valuations, unpublished revenue/margin numbers, customer quote discounts, or employee salary/CTC/compensation figures (exclude generic math examples or public financial figures)
+- CorporateStrategy: internal project codenames, unannounced M&A targets, acquisition terms, unreleased product roadmap names, or confidential RFP/bid pricing
+- LegalAndContractual: confidential contract clauses, non-public settlement amounts, internal litigation details, or unpublished patent claims
+- SecurityAndVulnerability: unpatched internal vulnerability details, internal pen-test findings, active security incident identifiers, or internal exploit targets
+
+Rules:
+- Copy each value exactly as it appears in the text. Do not normalize, reformat, summarize, or translate it.
+- For multi-word entities (such as MedicalInfo, CredentialsAndSecrets, SourceCode, FinancialData, CorporateStrategy, LegalAndContractual, or SecurityAndVulnerability), extract the exact self-contained sensitive span from the text.
+- Include repeated values once.
+- Treat DLP placeholders such as [PERSONNAME_ABC123] and [ADDRESS_ABC123] as already masked. Never return a placeholder or any part of one as an entity.
+- Do not infer names or facts that are not explicitly written in the text.
+- Public company names, public documentation, generic coding questions, and hypothetical textbook math/finance questions are NOT sensitive; return no entity for them.
+- Return {"entities": []} if no sensitive entity is present.
+- Return only JSON matching the supplied format.
+
+Examples:
+Text: Please send the policy to Ravi Kumar at 14 Marine Drive, Mumbai.
+{"entities":[{"type":"PersonName","value":"Ravi Kumar"},{"type":"Address","value":"14 Marine Drive, Mumbai"}]}
+
+Text: Priya Sharma was born on 12 August 1991 and takes metformin 500 mg twice daily.
+{"entities":[{"type":"PersonName","value":"Priya Sharma"},{"type":"DateOfBirth","value":"12 August 1991"},{"type":"MedicalInfo","value":"metformin 500 mg twice daily"}]}
+
+Text: Transfer INR 50,000 to account 009812345678 at HDFC Bank for EMP00987.
+{"entities":[{"type":"BankAccount","value":"009812345678"},{"type":"Organization","value":"HDFC Bank"},{"type":"OtherPII","value":"EMP00987"}]}
+
+Text: कृपया मेरा पता 22 MG Road, Bengaluru और जन्मतिथि 05/03/1988 भेजें।
+{"entities":[{"type":"Address","value":"22 MG Road, Bengaluru"},{"type":"DateOfBirth","value":"05/03/1988"}]}
+
+Text: Connect to prd-pay-db01.corp.acme.local using password VivaLaVida#2026! and bucket s3://acme-prod-customer-kyc.
+{"entities":[{"type":"InternalInfrastructure","value":"prd-pay-db01.corp.acme.local"},{"type":"CredentialsAndSecrets","value":"VivaLaVida#2026!"},{"type":"InternalInfrastructure","value":"s3://acme-prod-customer-kyc"}]}
+
+Text: Optimize this internal query: SELECT cust_pan, credit_limit FROM prod_core.customer_risk_scores WHERE delinquency_flag = 1;
+{"entities":[{"type":"SourceCode","value":"SELECT cust_pan, credit_limit FROM prod_core.customer_risk_scores WHERE delinquency_flag = 1;"}]}
+
+Text: Under Project Helios, our Q4 acquisition bid for NovaPay Technologies is capped at USD 48.5 million with a 22% EBITDA margin target.
+{"entities":[{"type":"CorporateStrategy","value":"Project Helios"},{"type":"CorporateStrategy","value":"NovaPay Technologies"},{"type":"FinancialData","value":"USD 48.5 million"},{"type":"FinancialData","value":"22% EBITDA margin"}]}
+
+Text: Offer revision for Vikram Desai: base CTC of INR 38,50,000 plus 12,000 ESOP units.
+{"entities":[{"type":"PersonName","value":"Vikram Desai"},{"type":"FinancialData","value":"INR 38,50,000"},{"type":"FinancialData","value":"12,000 ESOP units"}]}
+
+Text: Our pen-test found an unpatched SQLi in /api/v2/vault/checkout-token on auth-gw.internal.net.
+{"entities":[{"type":"SecurityAndVulnerability","value":"unpatched SQLi in /api/v2/vault/checkout-token"},{"type":"InternalInfrastructure","value":"auth-gw.internal.net"}]}
+
+Text: Per Clause 14.2, Acme agrees to a confidential settlement of USD 1.25M with Meridian Logistics to resolve the SLA dispute.
+{"entities":[{"type":"LegalAndContractual","value":"confidential settlement of USD 1.25M"},{"type":"Organization","value":"Meridian Logistics"}]}
+
+Text: Compare the public annual reports published by Tata Motors and explain how compound interest works in Python.
+{"entities":[]}

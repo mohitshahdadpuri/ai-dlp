@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "properties": {
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "enum": [
+              "PersonName",
+              "Address",
+              "Organization",
+              "DateOfBirth",
+              "BankAccount",
+              "MedicalInfo",
+              "OtherPII",
+              "CredentialsAndSecrets",
+              "SourceCode",
+              "InternalInfrastructure",
+              "FinancialData",
+              "CorporateStrategy",
+              "LegalAndContractual",
+              "SecurityAndVulnerability"
+            ]
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ]
+      }
+    }
+  },
+  "required": [
+    "entities"
+  ]
+}
