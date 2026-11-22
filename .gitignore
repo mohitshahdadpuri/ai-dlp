@@ -1,0 +1,35 @@
+# Editors
+/.vs
+/aidlp-sanitizer/.vs
+
+# Dependencies and build output
+node_modules/
+/ai-dlp-capture/dist
+/aidlp-sanitizer/target
+/aidlp-sanitizer/dist
+/aidlp-sanitizer/.fastembed_cache
+/file-exchange-sample/host/target
+/file-exchange-sample/host/exchange
+/file-exchange-native/host/target
+
+# Native host logs
+/aidlp-sanitizer/aidlp-host.log
+/aidlp-sanitizer/aidlp-host.log.1
+
+# Extension signing keys. The PUBLIC half lives in each manifest's "key" field
+# and belongs in git; these are the PRIVATE halves, which sign .crx packages.
+# Committing one hands over the identity of the extension.
+/keys
+*.pem
+*.crx
+
+# Ollama warm-up / watchdog logs (tools/ollama-warmup.ps1)
+/tools/*.log
+
+# Server runtime data
+/ai-dlp-server/logs
+/ai-dlp-server/uploads
+
+# Python
+__pycache__/
+*.py[cod]
