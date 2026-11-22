@@ -1,0 +1,80 @@
+<#
+  Builds the portable, per-user native host bundle:
+    dist\AIDLPAssist-native-host-win-x64\      (folder)
+    dist\AIDLPAssist-native-host-win-x64.zip
+
+  The bundle holds the release exe, the OCR models, patterns.json, the LLM
+  prompt and schema, aidlp-host.json, the VC++ runtime DLLs, the portable
+  install/uninstall scripts and the Ollama warm-up script. Unzip it anywhere and
+  run install.cmd; no admin rights are needed.
+
+  Usage:
+    .\build-portable.ps1
+    .\build-portable.ps1 -SkipBuild                 # target\release is current
+    .\build-portable.ps1 -LlmEndpoint http://host:11434/api/chat
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipBuild,
+    # Overrides llm.endpoint in the bundled aidlp-host.json (default: local Ollama).
+    [string]$LlmEndpoint,
+    # Folder holding vcruntime140.dll etc. Default: the copies in System32.
+    [string]$VcRuntimeDir = "$env:WINDIR\System32"
+)
+
+$ErrorActionPreference = 'Stop'
+$here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$crate = Split-Path -Parent $here
+$repo = Split-Path -Parent $crate
+
+if (-not $SkipBuild) {
+    $releaseDir = Join-Path $crate 'target\release'
+    # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's newer
+    # build-dir layout that is target\release\build, and the copy fails on a
+    # fresh clone unless these folders exist.
+    New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir 'build\deps'), (Join-Path $releaseDir 'build\examples') | Out-Null
+    Push-Location $crate
+    try {
+        cargo build --release
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+    } finally { Pop-Location }
+}
+
+$exe = Join-Path $crate 'target\release\AIDLPAssist.exe'
+if (-not (Test-Path -LiteralPath $exe)) { throw "Release binary not found: $exe" }
+
+$outDir = Join-Path $crate 'dist'
+$name = 'AIDLPAssist-native-host-win-x64'
+$bundle = Join-Path $outDir $name
+if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force }
+New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+
+Copy-Item -LiteralPath $exe -Destination $bundle
+Copy-Item -LiteralPath (Join-Path $crate 'patterns.json') -Destination $bundle
+Copy-Item -LiteralPath (Join-Path $crate 'models') -Destination $bundle -Recurse
+Copy-Item -LiteralPath (Join-Path $repo 'prompts') -Destination $bundle -Recurse
+Copy-Item -LiteralPath (Join-Path $here 'host-setup.ps1') -Destination $bundle
+Copy-Item -Path (Join-Path $here 'portable\*') -Destination $bundle
+Copy-Item -LiteralPath (Join-Path $repo 'tools\ollama-warmup.ps1') -Destination $bundle
+
+# warmup.cmd keeps the model warm on exactly the endpoint the host calls.
+$warm = "@echo off`r`nrem Keeps the LLM warm on the endpoint aidlp-host.json points at (default 3 hours).`r`n" +
+        "powershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0ollama-warmup.ps1`" -ConfigPath `"%~dp0aidlp-host.json`" %*`r`n"
+[IO.File]::WriteAllText((Join-Path $bundle 'warmup.cmd'), $warm, [Text.Encoding]::ASCII)
+
+$config = Get-Content -LiteralPath (Join-Path $crate 'aidlp-host.json') -Raw | ConvertFrom-Json
+if ($LlmEndpoint) { $config.llm.endpoint = $LlmEndpoint }
+$json = $config | ConvertTo-Json -Depth 20
+[IO.File]::WriteAllText((Join-Path $bundle 'aidlp-host.json'), $json, (New-Object Text.UTF8Encoding $false))
+
+foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll') {
+    $src = Join-Path $VcRuntimeDir $dll
+    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $bundle }
+    else { Write-Warning "VC++ runtime file not found: $src (the target PC then needs the VC++ 2015-2022 redistributable)" }
+}
+
+$zip = Join-Path $outDir "$name.zip"
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+Compress-Archive -Path $bundle -DestinationPath $zip
+Write-Host "Bundle: $bundle"
+Write-Host "Zip:    $zip"

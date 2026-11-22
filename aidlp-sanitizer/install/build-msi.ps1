@@ -1,0 +1,216 @@
+<#
+  Builds AIDLP-Host-<version>.msi - a single, prerequisite-free, GPO-deployable MSI.
+
+  Three steps, in this order, because each depends on the last:
+
+    1. cargo build with a STATIC CRT. An MSI cannot install a prerequisite, so
+       a binary that needed the Visual C++ redistributable would force a
+       chained bootstrapper .exe instead of one clean .msi. Linking the runtime
+       in is what keeps this a single file.
+    2. harvest whatever the build actually put next to the exe, so a DLL the
+       crate graph decides to emit is packaged without anyone remembering to
+       add it to a list.
+    3. candle + light.
+
+  Usage:
+    .\build-msi.ps1
+    .\build-msi.ps1 -Version 0.2.0
+    .\build-msi.ps1 -SkipBuild            # binary is already current
+    .\build-msi.ps1 -IncludeOcrModels     # +21 MB, only for the OCR subcommands
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipBuild,
+    [string]$Version = '0.1.0',
+    [string]$Wix,
+
+    # The native-messaging host never runs OCR - it only rewrites text and
+    # office files - so the ONNX models are 21 MB of dead weight for the
+    # extension's use case. Pass this if the CLI subcommands matter too.
+    [switch]$IncludeOcrModels,
+
+    [string]$ExeName = 'AIDLPAssist.exe',
+    [string]$Triple = 'x86_64-pc-windows-msvc'
+)
+
+$ErrorActionPreference = 'Stop'
+
+$here = $PSScriptRoot
+$crateRoot = Split-Path -Parent $here
+$releaseDir = Join-Path $crateRoot "target\$Triple\release"
+$exePath = Join-Path $releaseDir $ExeName
+$outDir = Join-Path $crateRoot 'dist'
+$objDir = Join-Path $outDir 'wixobj'
+
+New-Item -ItemType Directory -Path $outDir, $objDir -Force | Out-Null
+
+# ---------------------------------------------------------------------------
+# 1. the binary, statically linked
+# ---------------------------------------------------------------------------
+if (-not $SkipBuild) {
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        throw 'cargo is not on PATH. Install Rust, or pass -SkipBuild if the binary is already built.'
+    }
+
+    Write-Host 'Building with a static CRT...'
+    # --target is not redundant. With an explicit target, RUSTFLAGS applies to
+    # the target only; without one it also hits build scripts and proc macros,
+    # which do not link statically and fail in confusing ways.
+    # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's newer
+    # build-dir layout that is target\release\build, and the copy fails on a
+    # fresh clone unless these folders exist.
+    New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir 'build\deps'), (Join-Path $releaseDir 'build\examples') | Out-Null
+    $previous = $env:RUSTFLAGS
+    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    try {
+        Push-Location $crateRoot
+        try { cargo build --release --target $Triple }
+        finally { Pop-Location }
+    }
+    finally {
+        $env:RUSTFLAGS = $previous
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        throw @"
+The static-CRT build failed (cargo exit $LASTEXITCODE).
+
+If the errors are unresolved symbols from the ONNX Runtime or another C/C++
+dependency, that library was built against the DYNAMIC runtime and cannot be
+linked into a static one. That is a real possibility here - this crate pulls in
+ort and fastembed - and it is not something to work around blindly.
+
+Two ways forward:
+  * drop -C target-feature=+crt-static and ship a WiX Burn bundle (.exe) that
+    installs the VC++ redistributable before the .msi, or
+  * keep the .msi and make the redistributable a documented prerequisite.
+
+Both were on the table when this was chosen; nothing else here has to change.
+"@
+    }
+}
+
+if (-not (Test-Path -LiteralPath $exePath)) {
+    throw "$ExeName is not in $releaseDir. Build it first, or drop it there."
+}
+
+$exe = Get-Item $exePath
+Write-Host "Binary: $($exe.FullName)"
+Write-Host "        $([math]::Round($exe.Length / 1MB, 1)) MB, built $($exe.LastWriteTime)"
+
+foreach ($needed in @('patterns.json', 'aidlp-host.json')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $crateRoot $needed))) {
+        throw "$needed is not next to Cargo.toml - product.wxs packages it from there."
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 2. harvest the loose payload
+#
+# A static build should leave nothing beside the exe. Should is not the same as
+# does: ort and fastembed both ship native libraries, and a DLL that the MSI
+# does not carry is an install that fails on a machine without a build tree.
+# Whatever is actually there gets packaged.
+# ---------------------------------------------------------------------------
+$payload = @()
+$payload += @(Get-ChildItem -LiteralPath $releaseDir -File -Filter '*.dll')
+
+if ($IncludeOcrModels) {
+    $models = Join-Path $crateRoot 'models'
+    if (Test-Path -LiteralPath $models) {
+        $payload += Get-ChildItem -LiteralPath $models -File
+    }
+    else {
+        Write-Warning "-IncludeOcrModels was passed but $models does not exist."
+    }
+}
+
+$payloadWxs = Join-Path $objDir 'payload.wxs'
+$sb = [System.Text.StringBuilder]::new()
+[void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
+[void]$sb.AppendLine('<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">')
+[void]$sb.AppendLine('  <Fragment>')
+[void]$sb.AppendLine('    <ComponentGroup Id="PayloadFiles" Directory="INSTALLFOLDER">')
+
+$i = 0
+foreach ($f in $payload) {
+    $i++
+    # Deterministic ids so a rebuild does not churn the component table, and
+    # safe ones: WiX ids may not contain dots or dashes.
+    $id = 'Payload' + $i + '_' + ($f.Name -replace '[^A-Za-z0-9_]', '_')
+    if ($id.Length -gt 70) { $id = $id.Substring(0, 70) }
+    $src = [System.Security.SecurityElement]::Escape($f.FullName)
+    [void]$sb.AppendLine("      <Component Id=`"$id`" Guid=`"*`">")
+    [void]$sb.AppendLine("        <File Id=`"File_$id`" Source=`"$src`" KeyPath=`"yes`" />")
+    [void]$sb.AppendLine('      </Component>')
+}
+
+[void]$sb.AppendLine('    </ComponentGroup>')
+[void]$sb.AppendLine('  </Fragment>')
+[void]$sb.AppendLine('</Wix>')
+[System.IO.File]::WriteAllText($payloadWxs, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+
+if ($payload.Count -eq 0) {
+    Write-Host 'Payload: nothing beside the exe - the static link held.'
+}
+else {
+    Write-Host "Payload: $($payload.Count) extra file(s)"
+    foreach ($f in $payload) { Write-Host "         $($f.Name)" }
+}
+
+# ---------------------------------------------------------------------------
+# 3. the MSI
+# ---------------------------------------------------------------------------
+if (-not $Wix) {
+    $candidates = @(
+        "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin",
+        "${env:ProgramFiles(x86)}\WiX Toolset v3.11\bin",
+        "$env:WIX\bin"
+    )
+    $Wix = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'candle.exe')) } |
+        Select-Object -First 1
+}
+
+if (-not $Wix -or -not (Test-Path -LiteralPath (Join-Path $Wix 'candle.exe'))) {
+    throw @'
+WiX Toolset v3 was not found.
+
+Install it from https://github.com/wixtoolset/wix3/releases (wix311.exe or
+later), or pass -Wix with the path to the folder holding candle.exe. The binary
+has already been built - only the packaging step is missing.
+'@
+}
+
+$candle = Join-Path $Wix 'candle.exe'
+$light = Join-Path $Wix 'light.exe'
+Write-Host "WiX: $Wix"
+
+$msi = Join-Path $outDir "AIDLP-Host-$Version.msi"
+$productWxs = Join-Path $here 'product.wxs'
+
+& $candle -nologo -arch x64 `
+    "-dVersion=$Version" `
+    "-dSourceDir=$releaseDir" `
+    "-dDataDir=$crateRoot" `
+    -ext WixUtilExtension `
+    -out "$objDir\" `
+    $productWxs $payloadWxs
+if ($LASTEXITCODE -ne 0) { throw "candle failed (exit $LASTEXITCODE)" }
+
+# -b is the base for relative Source paths, which is how product.wxs finds
+# host-setup.ps1 sitting next to it.
+& $light -nologo `
+    -b $here `
+    -ext WixUIExtension -ext WixUtilExtension `
+    -out $msi `
+    "$objDir\product.wixobj" "$objDir\payload.wixobj"
+if ($LASTEXITCODE -ne 0) { throw "light failed (exit $LASTEXITCODE)" }
+
+Write-Host ''
+$built = Get-Item $msi
+Write-Host "Installer: $($built.FullName)"
+Write-Host "           $([math]::Round($built.Length / 1MB, 1)) MB"
+Write-Host ''
+Write-Host 'Install interactively:  double-click it'
+Write-Host "Install silently:       msiexec /i `"$($built.Name)`" /qn EXTENSIONID=<id>[,<id>]"
+Write-Host "Uninstall:              msiexec /x `"$($built.Name)`" /qn"

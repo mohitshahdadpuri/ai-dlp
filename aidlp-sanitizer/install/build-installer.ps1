@@ -1,0 +1,112 @@
+<#
+  Builds AIDLP-Host-Setup-<version>.exe.
+
+  Two steps that are easy to get out of order: the release binary has to exist
+  before ISCC runs, because Inno embeds it at compile time. Shipping an
+  installer built against a stale target\release is the kind of mistake that
+  only shows up on someone else's machine, so the build is done here rather
+  than left as a prerequisite.
+
+  Usage:
+    .\build-installer.ps1
+    .\build-installer.ps1 -SkipBuild            # binary is already current
+    .\build-installer.ps1 -Version 0.2.0
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipBuild,
+    [string]$Version,
+    [string]$Iscc,
+    [string]$ExeName = 'AIDLPAssist.exe'
+)
+
+$ErrorActionPreference = 'Stop'
+
+$here = $PSScriptRoot
+$crateRoot = Split-Path -Parent $here
+$releaseDir = Join-Path $crateRoot 'target\release'
+$exePath = Join-Path $releaseDir $ExeName
+$iss = Join-Path $here 'setup.iss'
+$outDir = Join-Path $crateRoot 'dist'
+
+# ---------------------------------------------------------------------------
+# 1. the binary
+# ---------------------------------------------------------------------------
+if (-not $SkipBuild) {
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        throw 'cargo is not on PATH. Install Rust, or pass -SkipBuild if the binary is already built.'
+    }
+    Write-Host 'Building the release binary...'
+    # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's newer
+    # build-dir layout that is target\release\build, and the copy fails on a
+    # fresh clone unless these folders exist.
+    New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir 'build\deps'), (Join-Path $releaseDir 'build\examples') | Out-Null
+    Push-Location $crateRoot
+    try {
+        cargo build --release
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+    }
+    finally { Pop-Location }
+}
+
+if (-not (Test-Path -LiteralPath $exePath)) {
+    throw "$ExeName is not in $releaseDir. Build it first, or drop it there."
+}
+
+Write-Host "Binary: $exePath"
+Write-Host "        $([math]::Round((Get-Item $exePath).Length / 1MB, 1)) MB, built $((Get-Item $exePath).LastWriteTime)"
+
+# Named here rather than left to fail inside ISCC, where the error is a line
+# number in a generated script and says nothing about which file is missing.
+foreach ($needed in @('patterns.json', 'aidlp-host.json')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $crateRoot $needed))) {
+        throw "$needed is not next to Cargo.toml - setup.iss bundles it from there."
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 2. the installer
+# ---------------------------------------------------------------------------
+if (-not $Iscc) {
+    $candidates = @(
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    )
+    $Iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $Iscc) {
+        $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+        if ($cmd) { $Iscc = $cmd.Source }
+    }
+}
+
+if (-not $Iscc -or -not (Test-Path -LiteralPath $Iscc)) {
+    throw @'
+Inno Setup 6 was not found.
+
+Install it from https://jrsoftware.org/isdl.php, or pass -Iscc with the path
+to ISCC.exe. Everything else in this script has already succeeded - the binary
+is built and ready to be packaged.
+'@
+}
+
+Write-Host "Compiler: $Iscc"
+
+# Not $args - that is an automatic variable, and writing to it inside a script
+# is a good way to confuse the next person reading this.
+$isccArgs = @("/DSourceDir=$releaseDir")
+if ($Version) { $isccArgs += "/DAppVersion=$Version" }
+$isccArgs += $iss
+
+& $Iscc @isccArgs
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
+
+Write-Host ''
+$built = Get-ChildItem -LiteralPath $outDir -Filter '*.exe' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($built) {
+    Write-Host "Installer: $($built.FullName)"
+    Write-Host "           $([math]::Round($built.Length / 1MB, 1)) MB"
+}
+else {
+    Write-Host "Installer written to $outDir"
+}

@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  AI DLP Host - native-messaging host, packaged as a single MSI.
+
+  Build it with build-msi.ps1, which compiles the binary with a static CRT
+  first. That matters: an MSI cannot install a prerequisite, so a binary that
+  needed the Visual C++ redistributable would force a chained bootstrapper
+  .exe. Carrying the runtime inside the binary is what keeps this one file.
+
+  Machine-wide on purpose. Chrome reads native-messaging registrations from
+  HKLM as well as HKCU, and a per-machine MSI in Program Files is what GPO and
+  Intune expect. The per-user Inno installer is still there for workstations
+  that are set up by hand.
+
+  Needs WiX v3 (candle + light) and WixUIExtension + WixUtilExtension.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+
+  <?define HostName = "com.aidlp.regex_ocr" ?>
+  <?define ExeName  = "AIDLPAssist.exe" ?>
+
+  <Product Id="*"
+           Name="AI DLP Host"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="AI DLP"
+           UpgradeCode="6E2A9D74-3C81-4F55-9B0E-7A1D2C4E8F36">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Description="AI DLP native-messaging host"
+             Manufacturer="AI DLP" />
+
+    <MajorUpgrade
+        Schedule="afterInstallInitialize"
+        DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Secure so it survives the switch to the elevated half of the install;
+         without that a silent "msiexec /qn EXTENSIONID=..." is dropped. -->
+    <Property Id="EXTENSIONID" Secure="yes" Value="cmhgjnhpgnphoaocgmaknbbjmcehbjme,bbaobfolcplfehhmbkhnpfabkaojdobg" />
+
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <!-- ================================================================== -->
+    <!-- Layout                                                             -->
+    <!-- ================================================================== -->
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="CompanyDir" Name="AI DLP">
+          <Directory Id="INSTALLFOLDER" Name="Host" />
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+
+      <Component Id="HostExe" Guid="2B7F4C19-8D63-4A02-95E7-C4F81B6D3A57">
+        <File Id="AIDLPAssistExe"
+              Source="$(var.SourceDir)\$(var.ExeName)"
+              KeyPath="yes" />
+        <!-- Written at install time by host-setup.ps1 and at run time by the
+             host itself, so the installer has to be told to take them away. -->
+        <RemoveFile Id="RemoveHostManifest" Name="$(var.HostName).json" On="uninstall" />
+        <RemoveFile Id="RemoveHostLog" Name="aidlp-host.log" On="uninstall" />
+        <RemoveFile Id="RemoveHostLogRolled" Name="aidlp-host.log.1" On="uninstall" />
+      </Component>
+
+      <Component Id="Patterns" Guid="9C3E5A08-1F47-4B6D-8E20-5D9A7C1B4E82">
+        <File Id="PatternsJson" Source="$(var.DataDir)\patterns.json" KeyPath="yes" />
+      </Component>
+
+      <!-- NeverOverwrite: this one is meant to be edited (log level, size cap)
+           and an upgrade that replaced it would discard whatever was tuned. -->
+      <Component Id="HostConfig" Guid="4A1D8B62-7E09-4C35-A8F1-3B6E2D5C9074">
+        <File Id="AidlpHostJson"
+              Source="$(var.DataDir)\aidlp-host.json"
+              KeyPath="yes"
+              NeverOverwrite="yes" />
+      </Component>
+
+      <Component Id="SetupScript" Guid="D5F20C93-6A18-4E7B-B34C-8F1A9E207D65">
+        <File Id="HostSetupPs1" Source="host-setup.ps1" KeyPath="yes" />
+      </Component>
+
+      <!-- ================================================================ -->
+      <!-- Registration                                                     -->
+      <!--                                                                  -->
+      <!-- The value is the path to the manifest; the browser reads that     -->
+      <!-- file for the exe path and the allowed extension origins.          -->
+      <!-- ================================================================ -->
+      <Component Id="ChromeRegistration" Guid="8E47B1A5-2D96-4F03-9C7E-1A5D8B3F6042">
+        <RegistryKey Root="HKLM"
+                     Key="SOFTWARE\Google\Chrome\NativeMessagingHosts\$(var.HostName)"
+                     ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]$(var.HostName).json" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+
+      <Component Id="EdgeRegistration" Guid="1F6C90D3-4B27-48EA-85B1-9D2E7A4C3058">
+        <RegistryKey Root="HKLM"
+                     Key="SOFTWARE\Microsoft\Edge\NativeMessagingHosts\$(var.HostName)"
+                     ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]$(var.HostName).json" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+
+    </DirectoryRef>
+
+    <Feature Id="Complete" Title="AI DLP Host" Level="1" Absent="disallow">
+      <ComponentRef Id="HostExe" />
+      <ComponentRef Id="Patterns" />
+      <ComponentRef Id="HostConfig" />
+      <ComponentRef Id="SetupScript" />
+      <ComponentRef Id="ChromeRegistration" />
+      <ComponentRef Id="EdgeRegistration" />
+      <!-- Anything that has to sit beside the exe. Generated by build-msi.ps1
+           from whatever the build actually produced, rather than from a list
+           of DLLs someone has to remember to keep up to date. -->
+      <ComponentGroupRef Id="PayloadFiles" />
+    </Feature>
+
+    <Icon Id="AppIcon" SourceFile="$(var.SourceDir)\$(var.ExeName)" />
+
+    <!-- ================================================================== -->
+    <!-- Writing the host manifest                                          -->
+    <!--                                                                    -->
+    <!-- The manifest cannot be a shipped file: its allowed_origins depend   -->
+    <!-- on the ids given at install time, and its path field on where the   -->
+    <!-- install landed. host-setup.ps1 writes it and then proves the host   -->
+    <!-- answers a real config round-trip over the pipe.                     -->
+    <!-- ================================================================== -->
+    <SetProperty Id="WriteHostManifest"
+                 Before="WriteHostManifest"
+                 Sequence="execute"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]host-setup.ps1&quot; -InstallDir &quot;[INSTALLFOLDER]&quot; -ExtensionId &quot;[EXTENSIONID]&quot; -Merge" />
+
+    <CustomAction Id="WriteHostManifest"
+                  BinaryKey="WixCA"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <!-- After the files are on disk, and not on the way out. Return="ignore"
+           because a host that does not answer is worth a line in the log, not
+           a rolled-back install that leaves nothing to diagnose it with. -->
+      <Custom Action="WriteHostManifest" After="InstallFiles">
+        NOT REMOVE
+      </Custom>
+    </InstallExecuteSequence>
+
+    <!-- ================================================================== -->
+    <!-- UI                                                                 -->
+    <!-- ================================================================== -->
+    <UIRef Id="WixUI_InstallDir" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <UI>
+      <Dialog Id="ExtensionIdDlg" Width="370" Height="270" Title="[ProductName] Setup">
+
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15"
+                 Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Extension IDs" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15"
+                 Transparent="yes" NoPrefix="yes"
+                 Text="Which extensions may use the local scan engine?" />
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44"
+                 TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+
+        <Control Id="Hint" Type="Text" X="20" Y="60" Width="330" Height="60" NoPrefix="yes"
+                 Text="Open chrome://extensions with Developer mode on and copy the ID shown under the extension's name. The AI DLP popup also has a &quot;Copy extension id&quot; button.
+
+Separate several IDs with commas. An ID left out here cannot reach the host." />
+
+        <Control Id="IdLabel" Type="Text" X="20" Y="128" Width="100" Height="12"
+                 NoPrefix="yes" Text="Extension ID(s):" />
+        <Control Id="IdEdit" Type="Edit" X="20" Y="142" Width="330" Height="18"
+                 Property="EXTENSIONID" Indirect="no" />
+
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17"
+                 Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17"
+                 Default="yes" Text="!(loc.WixUINext)">
+          <!-- No condition element, so an empty box simply does not advance:
+               installing with no ids would register a host nothing may call. -->
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="3">EXTENSIONID</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17"
+                 Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+
+      <!-- Splice the new page between the install-location page and the
+           confirmation page, in both directions. -->
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog"
+               Value="ExtensionIdDlg" Order="3">WIXUI_INSTALLDIR_VALID="1"</Publish>
+      <Publish Dialog="ExtensionIdDlg" Control="Back" Event="NewDialog"
+               Value="InstallDirDlg">1</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog"
+               Value="ExtensionIdDlg" Order="3">NOT Installed</Publish>
+    </UI>
+
+  </Product>
+</Wix>
