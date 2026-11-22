@@ -1,0 +1,89 @@
+[package]
+name = "AIDLPAssist"
+version = "0.1.0"
+edition = "2021"
+description = "Image OCR + sensitive-data scanner (PaddleOCR ONNX models)"
+ 
+[dependencies]
+# ── OCR ─────────────────────────────────────────────────────────────────────
+# PaddleOCR inference via ONNX Runtime
+oar-ocr = "0.6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ 
+# ── CLI ─────────────────────────────────────────────────────────────────────
+# Argument parsing — derive macros used for all subcommands
+clap = { version = "4", features = ["derive"] }
+ 
+# ── Error handling ───────────────────────────────────────────────────────────
+anyhow = "1"
+ 
+# ── Regex ────────────────────────────────────────────────────────────────────
+# RegexSet for fast multi-pattern screening + individual Regex for extraction
+regex = "1"
+ 
+# ── JSON ─────────────────────────────────────────────────────────────────────
+# Used for: patterns.json loading, Matches column serialisation, JSON output format
+serde_json = "1"
+ 
+# ── SQLite ───────────────────────────────────────────────────────────────────
+# bundled = compiles SQLite from source — no system DLL needed on Windows
+rusqlite = { version = "0.31", features = ["bundled"] }
+ 
+# ── Date/time ────────────────────────────────────────────────────────────────
+# ScannedAt timestamp in FileCategoryDetails
+chrono = "0.4"
+ 
+# ── Logging / tracing ────────────────────────────────────────────────────────
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ 
+# ── File glob ────────────────────────────────────────────────────────────────
+# dir subcommand image collection + scanned PDF temp page collection
+glob = "0.3"
+ 
+# ── Document text extraction ─────────────────────────────────────────────────
+# PDF embedded-text extraction (Apache 2.0)
+pdf-extract = "0.7"
+ 
+# DOCX paragraph text extraction
+docx-rs = "0.4"
+ 
+# XLSX / XLS / ODS cell value extraction
+calamine = "0.24"
+ 
+# ZIP reading — extracts word/media/ and xl/media/ from DOCX/XLSX for embedded images
+zip = "0.6"
+
+# SHA-256 for prompt 'replace' tokens — the same [LABEL_xxxxxx] the DLP server
+# produced, so a value keeps one placeholder whichever engine scanned it.
+sha2 = "0.10"
+
+# Blocking HTTP client for the local LLM (Ollama /api/chat on localhost).
+# Plain HTTP only, so no TLS stack; already in the tree via fastembed.
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+fastembed = "5"
+# Pin ort explicitly so both crates agree on the exact version
+ort       = "=2.0.0-rc.12"
+lopdf = "0.45.0"
+
+
+
+# ── Build profiles ───────────────────────────────────────────────────────────
+ 
+[profile.release]
+opt-level      = 3
+lto            = true     # link-time optimisation — strips dead code across crates
+codegen-units  = 1        # single codegen unit for best LTO
+strip          = true     # strip debug symbols from the binary
+# panic = "abort" was here. It must stay OFF: the native-messaging host wraps
+# every message in catch_unwind, which only works with unwinding. The document
+# parsers (PDF, OOXML, zip) panic on malformed input, and with abort that took
+# the whole host down — the extension saw "Native host has exited" and the user
+# saw the exe crash, for one bad file out of a queue. Unwinding costs a little
+# binary size and turns that into a per-file error message.
+ 
+[profile.release-small]
+inherits       = "release"
+opt-level      = "z"      # optimise for binary size instead of speed
+ 

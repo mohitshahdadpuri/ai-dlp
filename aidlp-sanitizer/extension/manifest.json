@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "AI DLP Sanitizer",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAol75TRAwsB7Mfk6qeF9JR/X5Xp0YulBEo/TpZYO2aASomCx8Im17NE8pYWhIsk3W76T6z3ZHreHMw18e6rVidCDwoRlATthgUuFQWK06HnnHPjIW7goRDd3kXZ7qMHqjFvQehCXeg4x4TNYNF57+jEVk4uZRNagebKv9UVaTo4E8DIAOJ2g25mDnO/fctkl3B8nWlsC60Gryq1mtqaDB+Dw5Pkb41BHo45tmTpokbAy7owCg0I1gWv4dVerqsTL0Mhe0YB+pJvqdmWVKmgyqvNCTiR/KOdZeRfmWGORFllO9ZTCios0Ws2JTSVNwavgticdc84scg5JbCPq7FNcyHQIDAQAB",
+  "description": "Send a file to the local sanitizer host; it masks/hashes/removes detected sensitive data and returns a sanitized copy. Transfers run in the background so closing the popup never aborts them.",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "AI DLP Sanitizer",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "offscreen",
+    "downloads",
+    "storage"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "com.aidlp.regex_ocr",
+  "description": "AI DLP sanitizer native-messaging host",
+  "path": "C:/path/to/ai-dlp/aidlp-sanitizer/target/release/AIDLPAssist.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://cmhgjnhpgnphoaocgmaknbbjmcehbjme/",
+    "chrome-extension://bbaobfolcplfehhmbkhnpfabkaojdobg/"
+  ]
+}

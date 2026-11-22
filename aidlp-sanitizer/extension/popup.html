@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="popup.css">
+  <title>AI DLP Sanitizer</title>
+</head>
+<body>
+  <header>
+    <h1>AI DLP Sanitizer</h1>
+    <span id="status" class="status status--muted">connecting…</span>
+  </header>
+
+  <section class="card card--row">
+    <div class="field">
+      <span class="field__label">Native host</span>
+      <code id="hostname">com.aidlp.regex_ocr</code>
+    </div>
+    <button id="reconnect" class="btn btn--ghost btn--sm">Recheck</button>
+  </section>
+
+  <section class="card">
+    <div class="row row--between">
+      <strong>Sanitize a file</strong>
+      <span id="cap" class="hint">max —</span>
+    </div>
+
+    <input id="file" type="file">
+
+    <label class="field field--inline">
+      <span class="field__label">Mode</span>
+      <select id="mode">
+        <option value="mask">mask — replace with ****</option>
+        <option value="label">label — replace with [LABEL]</option>
+        <option value="hash">hash — replace with [LABEL:hash]</option>
+        <option value="remove">remove — delete the value</option>
+      </select>
+    </label>
+
+    <label class="check">
+      <input id="includeKeywords" type="checkbox">
+      <span>Also redact keyword-list matches</span>
+    </label>
+      <label class="check">
+        <input id="passThrough" type="checkbox">
+        <span>Pass unsupported files through unchanged (unsafe)</span>
+      </label>
+
+    <button id="go" class="btn btn--primary" disabled>Sanitize</button>
+    <p class="hint">
+      Runs in the background — you can close this popup. Supported: text files,
+      Office docs (docx/xlsx/pptx), PDFs (text-layer, verified or refused) and ZIPs
+      (each entry redacted). Scanned PDFs, images and legacy binaries are refused
+      (fail-closed) so an uncleaned file is never returned.
+    </p>
+  </section>
+
+  <section class="card">
+    <div class="row row--between">
+      <strong>Jobs</strong>
+      <button id="clear" class="btn btn--ghost btn--sm">Clear finished</button>
+    </div>
+    <ul id="jobs" class="files"><li class="files__empty">none</li></ul>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>
