@@ -262,4 +262,18 @@ Versus `person = 0.21` on Linux holdout, personal precision rose from 86.1% to
 Address results, clean FP and checksum results are unchanged. Tiered Tier 2 is
 unchanged at 89.5% P / 68.0% R with context-clean FP 0.9% (1/109).
 
-Windows verification of person=0.24 uint8 thresholds is pending.
+### Windows verification of `person=0.24` `model_uint8.onnx` (`DESKTOP-2OH8J5E`, 2026-12-13)
+
+- Windows x64, AMD Ryzen 5 5600H (6 cores / 12 threads, AVX2, no VNNI), 7.89 GiB RAM, Rust 1.100.0, release build (`AIDLPAssist.exe`, 38.4 MB, single `ort v2.0.0-rc.12`).
+- Checks: `cargo test` passed (`120 passed, 0 failed, 1 ignored`), `cargo clippy --all-targets` passed (0 new warnings), and `cargo test --release real_gliner_model -- --ignored` passed (`1 passed` in 2.42s) with `model_uint8.onnx`.
+- Holdout split (134 prompts) with `person=0.24`, `address=0.18`, birth-cued `date=0.09`, `model_uint8.onnx` + local `fastembed` MiniLM cache (`FASTEMBED_CACHE_DIR`), and `PeakWorkingSet64` sampled via `Get-Process AIDLPAssist` during the full holdout run:
+
+| Engine / file | Cold start | Warm p50 / p95 | PeakWorkingSet64 | Address P / R | Personal P / R | Clean FP | Tier 2 context P / R / clean FP |
+|---|---|---|---|---|---|---|---|
+| tiered / `model_uint8.onnx` | 2,655 ms | 42.4 / 56.8 ms | 791.9 MiB | 66.7% / 52.6% (10/19) | 84.3% / 75.6% (59/78) | 6.8% (3/44) | 89.5% / 68.0% / 0.9% (1/109) |
+| ner / `model_uint8.onnx` | 2,297 ms | 36.8 / 50.3 ms | 790.6 MiB | 66.7% / 52.6% (10/19) | 84.3% / 75.6% (59/78) | 4.5% (2/44) | n/a |
+| regex | 56 ms | 0.53 / 0.71 ms | 15.3 MiB | n/a / 0.0% (0/19) | 96.9% / 39.7% (31/78) | 0.0% (0/44) | n/a |
+
+- Indian ID checksums on Windows holdout: **100% valid recall (12/12)**, **0% invalid FPs (0/12)** across all three engines.
+- `model_statuses: {ok: 134}` and `context_statuses: {ok: 134}` confirmed end-to-end on Windows.
+- Observation: nudging `person` from `0.21` to `0.24` removed 1 Windows personal TP (`60 -> 59`) without reducing the 2 Windows `ner` clean-prompt FPs (`4.5%` `ner`, `6.8%` `tiered`), indicating those 2 Windows FPs come from `address=0.18`, `date=0.09`, or `person > 0.24`.
