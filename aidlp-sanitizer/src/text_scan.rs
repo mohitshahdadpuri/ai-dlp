@@ -20,7 +20,7 @@
 //!   token.
 //!
 //! The one deliberate difference: the server logged the prompt and every
-//! matched value. Nothing in here logs anything; the host logs counts only.
+//! matched value. The host logs diagnostics without prompt text or values.
 //!
 //! Detectors come from the host's own `patterns.json` (the array format the
 //! file sanitizer already uses), so files and prompts share one rule set. An
@@ -34,6 +34,7 @@
 //! (`"source": "regex" | "llm"`) and the body carries an `llm` status object.
 
 use crate::llm::LlmResult;
+use crate::validate::Validator;
 use regex::{Regex, RegexSet};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -55,6 +56,7 @@ pub struct Detector {
     /// Label inside a `replace` token: `[PLACEHOLDER_ABC123]`.
     pub placeholder: String,
     re: Regex,
+    validator: Option<Validator>,
 }
 
 pub struct TextDetectors {
@@ -112,8 +114,16 @@ impl TextDetectors {
                 .or_else(|| alias.map(|(_, p)| p.to_string()))
                 .unwrap_or_else(|| default_placeholder(&name));
 
+            let validator = entry.get("validate").and_then(Value::as_str).and_then(|value| {
+                let validator = Validator::from_name(value, &name);
+                if validator.is_none() {
+                    hlog!(crate::LOG_WARN, "pattern {name}: ignoring unknown validator {value:?}");
+                }
+                validator
+            });
+
             match Regex::new(pattern) {
-                Ok(re) => detectors.push(Detector { name, placeholder, re }),
+                Ok(re) => detectors.push(Detector { name, placeholder, re, validator }),
                 Err(e) => skipped.push(format!("{name}: not a valid regex ({e})")),
             }
         }
@@ -623,7 +633,7 @@ pub fn scan_with_llm(
     for idx in detectors.set.matches(text).into_iter() {
         let det = &detectors.detectors[idx];
         for m in det.re.find_iter(text) {
-            if m.start() == m.end() {
+            if m.is_empty() || det.validator.is_some_and(|validator| !validator.accepts(m.as_str())) {
                 continue;
             }
             let (disposition, policy) = disposition_for(policies, &det.name);
@@ -1052,6 +1062,54 @@ mod tests {
         { "label": "Broken", "pattern": "([unclosed" },
         { "label": "Keywords", "filePath": "C:\\nowhere.txt" }
     ]"#;
+
+    const SHIPPED_PATTERNS: &str = include_str!("../patterns.json");
+
+    fn scan_shipped(text: &str) -> ScanOutcome {
+        static DETECTORS: OnceLock<TextDetectors> = OnceLock::new();
+        let detectors = DETECTORS.get_or_init(|| TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap());
+        scan(text, detectors, &PolicyIndex::from_json(None), "test-salt")
+    }
+
+    #[test]
+    fn shipped_validators_accept_ids_and_keep_the_original_span() {
+        for (value, detector) in [
+            ("234567890124", "Aadhar"),
+            ("2345 6789 0124", "Aadhar"),
+            ("2345-6789-0124", "Aadhar"),
+            ("2345/6789/0124", "Aadhar"),
+            ("4111111111111111", "CreditCard"),
+            ("4111.1111.1111.1111", "CreditCard"),
+            ("490154203237518", "IMEI"),
+            ("49-015420-323751-8", "IMEI"),
+            ("27AAPFU0939F1ZV", "GSTIN"),
+            ("AAPFU0939F", "PAN"),
+        ] {
+            let outcome = scan_shipped(value);
+            assert_eq!(patterns_of(&outcome), [detector], "{value}");
+            assert_eq!(outcome.json["matches"][0]["value"], value);
+        }
+    }
+
+    #[test]
+    fn shipped_validators_drop_near_misses_before_policy() {
+        for value in ["234567890123", "4111111111111112", "490154203237519",
+                      "27AAPFU0939F1ZW", "AAPQU0939F"] {
+            let outcome = scan_shipped(value);
+            assert!(patterns_of(&outcome).is_empty(), "{value}: {}", outcome.json);
+            assert_eq!(outcome.json["sanitizedText"], value);
+        }
+    }
+
+    #[test]
+    fn an_unknown_validator_keeps_the_regex_usable() {
+        let detectors = TextDetectors::from_json_str(
+            r#"[{"label":"Future ID","pattern":"[0-9]+","validate":"future"}]"#,
+        ).unwrap();
+        assert!(detectors.skipped.is_empty());
+        let outcome = scan("123", &detectors, &PolicyIndex::from_json(None), "test-salt");
+        assert_eq!(patterns_of(&outcome), ["Future ID"]);
+    }
 
     fn policies() -> Value {
         json!([

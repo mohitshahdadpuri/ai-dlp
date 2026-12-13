@@ -14,12 +14,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tracing::info;
 use chrono::Local;
 
-// Prompt-text scanning for the browser extension (the on-device replacement
-// for the DLP server's /api/text). Reached through the "scan_text" message.
-mod llm;
-mod text_scan;
-mod image_scan;
-
 // ===========================================================================
 // Host diagnostics — a log file you can actually read
 // ===========================================================================
@@ -58,11 +52,19 @@ const HOST_CONFIG_FILE: &str = "aidlp-host.json";
 /// Log a line at `level`. Formats lazily, so a disabled level costs one compare.
 macro_rules! hlog {
     ($lvl:expr, $($arg:tt)*) => {
-        if host_log_enabled($lvl) {
-            host_log_write($lvl, &format!($($arg)*));
+        if $crate::host_log_enabled($lvl) {
+            $crate::host_log_write($lvl, &format!($($arg)*));
         }
     };
 }
+
+// Prompt-text scanning for the browser extension (the on-device replacement
+// for the DLP server's /api/text). Reached through the "scan_text" message.
+mod llm;
+mod text_scan;
+mod image_scan;
+
+mod validate;
 
 struct HostLog {
     path: PathBuf,
