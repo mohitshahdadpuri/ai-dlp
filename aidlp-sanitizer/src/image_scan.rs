@@ -184,7 +184,7 @@ pub fn sanitize(
     if !detectors.skipped.is_empty() {
         bail!("image policy detectors are incomplete");
     }
-    let llm = crate::llm_detector().detect_patient(&text);
+    let llm = crate::entity_detector().detect_patient(&text);
     if !matches!(llm.status.as_str(), "ok" | "disabled") {
         bail!(
             "required image LLM scan did not complete ({}{})",

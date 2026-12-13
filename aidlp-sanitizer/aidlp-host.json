@@ -23,6 +23,12 @@
     "maxSizeMb  largest file the host will accept. The extension reads this over",
     "           the protocol and applies the same limit before it reads a file.",
     "",
+    "detector.engine  llm | tiered | ner. Default: llm. Override: AIDLP_DETECTOR_ENGINE.",
+    "                 In M1, tiered and ner run Tier 0 regex, checksums and keywords.",
+    "                 llm runs Tier 0 and uses the configured llm settings.",
+    "detector.ner     modelDir, threshold and maxChars are reserved for M2.",
+    "detector.context enabled, threshold, action and escalateToLlm are reserved for M3.",
+    "",
     "llm        local-LLM PII detection for prompts (names, addresses, ...), run",
     "           next to the regex detectors. Ollama must be serving on this machine.",
     "llm.enabled         false = regex only (status 'disabled' in every reply).",
@@ -53,6 +59,7 @@
     "maxBytes": 5242880
   },
   "maxSizeMb": 500,
+  "detector": { "engine": "llm" },
   "llm": {
     "enabled": true,
     "endpoint": "http://127.0.0.1:11434/api/chat",

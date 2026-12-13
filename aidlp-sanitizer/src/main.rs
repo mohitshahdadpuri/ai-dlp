@@ -60,6 +60,7 @@ macro_rules! hlog {
 
 // Prompt-text scanning for the browser extension (the on-device replacement
 // for the DLP server's /api/text). Reached through the "scan_text" message.
+mod detector;
 mod llm;
 mod text_scan;
 mod image_scan;
@@ -4126,12 +4127,25 @@ fn text_detectors(path: &Path) -> Result<Arc<text_scan::TextDetectors>> {
     Ok(detectors)
 }
 
-static LLM_DETECTOR: OnceLock<llm::LlmDetector> = OnceLock::new();
+static DETECTOR_CONFIG: OnceLock<detector::DetectorConfig> = OnceLock::new();
+static ENTITY_DETECTOR: OnceLock<Box<dyn detector::EntityDetector>> = OnceLock::new();
 
-/// The local-LLM detector, configured once per host process from the `"llm"`
-/// object in aidlp-host.json and the AIDLP_LLM_* environment variables.
-fn llm_detector() -> &'static llm::LlmDetector {
-    LLM_DETECTOR.get_or_init(|| {
+fn detector_config() -> &'static detector::DetectorConfig {
+    DETECTOR_CONFIG.get_or_init(|| {
+        detector::DetectorConfig::from_sources(host_config().get("detector"), |k| std::env::var(k).ok())
+    })
+}
+
+/// Initialize the configured detector once per host process. The existing
+/// llm settings and environment overrides apply when that engine is selected.
+fn entity_detector() -> &'static dyn detector::EntityDetector {
+    ENTITY_DETECTOR.get_or_init(|| {
+        let engine = detector_config().engine;
+        if engine != detector::Engine::Llm {
+            hlog!(LOG_INFO, "detector engine {} runs Tier 0 only in M1", engine.as_str());
+            return Box::new(detector::TieredDetector::new(engine));
+        }
+
         let mut cfg = llm::LlmConfig::from_sources(host_config().get("llm"), |k| std::env::var(k).ok());
         cfg.prompt_path = resolve_near_exe(&cfg.prompt_path).to_string_lossy().into_owned();
         if cfg.enabled {
@@ -4155,8 +4169,8 @@ fn llm_detector() -> &'static llm::LlmDetector {
         } else {
             hlog!(LOG_INFO, "llm detection off — prompts are scanned with regex detectors only");
         }
-        llm::LlmDetector::new(cfg)
-    })
+        Box::new(llm::LlmDetector::new(cfg))
+    }).as_ref()
 }
 
 static HASH_SALT: OnceLock<String> = OnceLock::new();
@@ -4383,14 +4397,13 @@ fn host_handle(
             let started = std::time::Instant::now();
             let detectors = text_detectors(&resolve_near_exe(patterns_file))?;
             let policies = text_scan::PolicyIndex::from_json(msg.get("policies"));
-            // The local LLM never fails the scan: slow or missing, it comes
-            // back with a status and no entities, and regex carries on alone.
-            // Skip the Ollama call entirely when an admin disabled or allowed
-            // every LLM policy.
+            // Model failures leave Tier 0 available. Skip model calls when
+            // every model-backed policy is disabled or allows the content.
+            let detector = entity_detector();
             let llm = if policies.any_llm_detector_active() {
-                llm_detector().detect_with_custom(text, policies.custom_llm_detectors())
+                detector.detect(text, policies.custom_llm_detectors())
             } else {
-                llm::LlmResult::disabled(llm_detector().model_name())
+                llm::LlmResult::disabled(detector.name())
             };
             let outcome = text_scan::scan_with_llm(text, &detectors, &policies, host_hash_salt(), &llm);
 
@@ -4410,6 +4423,7 @@ fn host_handle(
 
             let mut reply = outcome.json;
             reply["type"] = serde_json::json!("scan_text");
+            reply["engine"] = serde_json::json!(detector_config().engine.as_str());
             reply["id"] = id;
             host_write_message(out, &reply)
         }
