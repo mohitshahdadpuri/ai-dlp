@@ -1,8 +1,8 @@
 //! GLiNER v2.1 span inference using the host's ONNX Runtime.
 
-use crate::detector::{EntityDetector, NerConfig};
+use crate::detector::{Detection, EntityDetector, NerConfig};
 use crate::llm::{LlmEntity, LlmResult, LlmStatus};
-use crate::text_scan::CustomLlmDetector;
+use crate::text_scan::{CustomLlmDetector, PolicyIndex};
 use anyhow::{Context, Result, bail, ensure};
 use ort::session::Session;
 use ort::value::{Tensor, TensorElementType, ValueType};
@@ -423,6 +423,13 @@ impl EntityDetector for NerDetector {
 
     fn detect_patient(&self, text: &str) -> LlmResult {
         self.detect(text, &[])
+    }
+
+    fn scan_patient<'a>(&self, text: &'a str, policies: &PolicyIndex) -> Detection<'a> {
+        Detection {
+            entities: self.detect(text, policies.custom_llm_detectors()),
+            context: None,
+        }
     }
 }
 

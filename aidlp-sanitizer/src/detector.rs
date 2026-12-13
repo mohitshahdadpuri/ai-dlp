@@ -1,7 +1,8 @@
 //! Host configuration and the common result contract for model-based detectors.
 
+use crate::context::{ContextDetector, ContextReport};
 use crate::llm::{LlmDetector, LlmResult, LlmStatus};
-use crate::text_scan::CustomLlmDetector;
+use crate::text_scan::{CustomLlmDetector, PolicyIndex};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -30,7 +31,7 @@ pub struct NerConfig {
     pub max_chars: u64,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContextConfig {
     pub enabled: bool,
     pub threshold: f64,
@@ -42,7 +43,6 @@ pub struct ContextConfig {
 pub struct DetectorConfig {
     pub engine: Engine,
     pub ner: NerConfig,
-    #[allow(dead_code)]
     pub context: ContextConfig,
 }
 
@@ -84,10 +84,17 @@ impl DetectorConfig {
                 enabled: context.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                 threshold: context.get("threshold").and_then(Value::as_f64).unwrap_or(0.62),
                 action: context.get("action").and_then(Value::as_str).unwrap_or("warn").to_string(),
-                escalate_to_llm: context.get("escalateToLlm").and_then(Value::as_bool).unwrap_or(false),
+                escalate_to_llm: context.get("escalateToLlm").and_then(Value::as_bool)
+                    .or_else(|| file.get("llm_escalation").and_then(Value::as_bool))
+                    .unwrap_or(false),
             },
         }
     }
+}
+
+pub struct Detection<'a> {
+    pub entities: LlmResult,
+    pub context: Option<ContextReport<'a>>,
 }
 
 pub trait EntityDetector: Send + Sync {
@@ -95,6 +102,19 @@ pub trait EntityDetector: Send + Sync {
     fn name(&self) -> &str;
     fn detect(&self, text: &str, custom: &[CustomLlmDetector]) -> LlmResult;
     fn detect_patient(&self, text: &str) -> LlmResult;
+
+    fn scan_prompt<'a>(&self, text: &'a str, policies: &PolicyIndex) -> Detection<'a> {
+        let entities = if policies.any_llm_detector_active() {
+            self.detect(text, policies.custom_llm_detectors())
+        } else {
+            LlmResult::disabled(self.name())
+        };
+        Detection { entities, context: None }
+    }
+
+    fn scan_patient<'a>(&self, text: &'a str, _policies: &PolicyIndex) -> Detection<'a> {
+        Detection { entities: self.detect_patient(text), context: None }
+    }
 }
 
 impl EntityDetector for LlmDetector {
@@ -111,51 +131,99 @@ impl EntityDetector for LlmDetector {
     }
 }
 
-/// Compose model results for the tiered engine. Tier 0 runs in text_scan.
-pub struct TieredDetector {
+/// Select the configured tiers and initialize the LLM only for engines
+/// configured to use it.
+pub fn build_detector(
     engine: Engine,
-    tiers: Vec<Box<dyn EntityDetector>>,
+    ner: impl FnOnce() -> Box<dyn EntityDetector>,
+    context: impl FnOnce() -> ContextDetector,
+    llm: impl FnOnce() -> (bool, Box<dyn EntityDetector>),
+) -> Box<dyn EntityDetector> {
+    match engine {
+        Engine::Llm => llm().1,
+        Engine::Ner => ner(),
+        Engine::Tiered => {
+            let context = context();
+            let escalation = if context.config.enabled && context.config.escalate_to_llm {
+                let (enabled, detector) = llm();
+                enabled.then_some(detector)
+            } else {
+                None
+            };
+            Box::new(TieredDetector { ner: ner(), context, escalation })
+        }
+    }
+}
+
+struct TieredDetector {
+    ner: Box<dyn EntityDetector>,
+    context: ContextDetector,
+    escalation: Option<Box<dyn EntityDetector>>,
 }
 
 impl TieredDetector {
-    pub fn new(ner: Box<dyn EntityDetector>) -> Self {
-        Self { engine: Engine::Tiered, tiers: vec![ner] }
-    }
-
-    fn collect_results(&self, detect: impl Fn(&dyn EntityDetector) -> LlmResult) -> LlmResult {
-        let mut combined = LlmResult::disabled(self.name());
-        let mut seen = HashSet::new();
-        for tier in &self.tiers {
-            let result = detect(tier.as_ref());
-            combined.latency_ms += result.latency_ms;
-            if result.status == LlmStatus::Ok {
-                combined.status = LlmStatus::Ok;
-                combined.error = None;
-                combined.endpoint = None;
-                combined.entities.extend(result.entities.into_iter().filter(|entity| {
-                    seen.insert((entity.kind.clone(), entity.value.clone()))
-                }));
-            } else if combined.status == LlmStatus::Disabled && result.status != LlmStatus::Disabled {
-                combined.status = result.status;
-                combined.error = result.error;
-                combined.endpoint = result.endpoint;
-            }
+    fn run<'a>(
+        &self, text: &'a str, custom: &[CustomLlmDetector], entity_policies_active: bool,
+    ) -> Detection<'a> {
+        let ner = if entity_policies_active {
+            self.ner.detect(text, custom)
+        } else {
+            LlmResult::disabled(self.ner.name())
+        };
+        let context = self.context.score(text);
+        let escalation = self.escalation.as_ref().filter(|_| {
+            entity_policies_active && !context.flagged_sentences.is_empty()
+        }).map(|llm| {
+            let flagged = context.flagged_sentences.join("\n");
+            llm.detect(&flagged, custom)
+        });
+        Detection {
+            entities: merge_results(std::iter::once(ner).chain(escalation)),
+            context: Some(context),
         }
-        combined
     }
+}
+
+fn merge_results(results: impl IntoIterator<Item = LlmResult>) -> LlmResult {
+    let mut combined = LlmResult::disabled(Engine::Tiered.as_str());
+    let mut seen = HashSet::new();
+    for result in results {
+        combined.latency_ms += result.latency_ms;
+        if result.status == LlmStatus::Ok {
+            combined.status = LlmStatus::Ok;
+            combined.error = None;
+            combined.endpoint = None;
+            combined.entities.extend(result.entities.into_iter().filter(|entity| {
+                seen.insert((entity.kind.clone(), entity.value.clone()))
+            }));
+        } else if combined.status == LlmStatus::Disabled && result.status != LlmStatus::Disabled {
+            combined.status = result.status;
+            combined.error = result.error;
+            combined.endpoint = result.endpoint;
+        }
+    }
+    combined
 }
 
 impl EntityDetector for TieredDetector {
     fn name(&self) -> &str {
-        self.engine.as_str()
+        Engine::Tiered.as_str()
     }
 
     fn detect(&self, text: &str, custom: &[CustomLlmDetector]) -> LlmResult {
-        self.collect_results(|tier| tier.detect(text, custom))
+        self.run(text, custom, true).entities
     }
 
     fn detect_patient(&self, text: &str) -> LlmResult {
-        self.collect_results(|tier| tier.detect_patient(text))
+        self.run(text, &[], true).entities
+    }
+
+    fn scan_prompt<'a>(&self, text: &'a str, policies: &PolicyIndex) -> Detection<'a> {
+        self.run(text, policies.custom_llm_detectors(), policies.any_llm_detector_active())
+    }
+
+    fn scan_patient<'a>(&self, text: &'a str, policies: &PolicyIndex) -> Detection<'a> {
+        self.run(text, policies.custom_llm_detectors(), true)
     }
 }
 
@@ -232,35 +300,101 @@ mod tests {
 
     #[test]
     fn tier_results_merge_by_kind_and_value_and_sum_latency() {
-        struct Stub(LlmResult);
-        impl EntityDetector for Stub {
-            fn name(&self) -> &str { &self.0.model }
-            fn detect(&self, _: &str, _: &[CustomLlmDetector]) -> LlmResult { self.0.clone() }
-            fn detect_patient(&self, _: &str) -> LlmResult { self.0.clone() }
-        }
-
         let first = LlmEntity { kind: "first".into(), value: "duplicate".into() };
         let second = LlmEntity { kind: "second".into(), value: first.value.clone() };
-        let detector = TieredDetector {
-            engine: Engine::Tiered,
-            tiers: vec![
-                Box::new(Stub(LlmResult {
-                    status: LlmStatus::Timeout, latency_ms: 8,
-                    ..LlmResult::disabled("slow tier")
-                })),
-                Box::new(Stub(LlmResult {
-                    status: LlmStatus::Ok, latency_ms: 4, entities: vec![first.clone()],
-                    ..LlmResult::disabled("tier one")
-                })),
-                Box::new(Stub(LlmResult {
-                    status: LlmStatus::Ok, latency_ms: 2, entities: vec![first.clone(), second.clone()],
-                    ..LlmResult::disabled("tier two")
-                })),
-            ],
-        };
-        let result = detector.detect("text", &[]);
+        let result = merge_results([
+            LlmResult {
+                status: LlmStatus::Timeout, latency_ms: 8,
+                ..LlmResult::disabled("slow tier")
+            },
+            LlmResult {
+                status: LlmStatus::Ok, latency_ms: 4, entities: vec![first.clone()],
+                ..LlmResult::disabled("tier one")
+            },
+            LlmResult {
+                status: LlmStatus::Ok, latency_ms: 2, entities: vec![first.clone(), second.clone()],
+                ..LlmResult::disabled("tier two")
+            },
+        ]);
         assert_eq!(result.status, LlmStatus::Ok);
         assert_eq!(result.latency_ms, 14);
         assert_eq!(result.entities, [first, second]);
     }
+
+    #[test]
+    fn escalation_alias_is_used_when_nested_setting_is_absent() {
+        let alias = json!({"llm_escalation": true});
+        assert!(DetectorConfig::from_sources(Some(&alias), |_| None).context.escalate_to_llm);
+        let nested = json!({"llm_escalation": true, "context": {"escalateToLlm": false}});
+        assert!(!DetectorConfig::from_sources(Some(&nested), |_| None).context.escalate_to_llm);
+    }
+
+    struct RecordingDetector {
+        name: &'static str,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl EntityDetector for RecordingDetector {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn detect(&self, text: &str, _: &[CustomLlmDetector]) -> LlmResult {
+            self.calls.lock().unwrap().push(text.to_owned());
+            LlmResult { status: LlmStatus::Ok, ..LlmResult::disabled(self.name) }
+        }
+
+        fn detect_patient(&self, text: &str) -> LlmResult {
+            self.detect(text, &[])
+        }
+    }
+
+    struct ScriptedEmbedder;
+    impl crate::context::Embedder for ScriptedEmbedder {
+        fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+            Ok(texts.iter().map(|text| {
+                if text.trim_start().starts_with("Ordinary") { vec![0.0, 1.0] } else { vec![1.0, 0.0] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn configured_engines_and_escalation_call_only_the_selected_tiers() {
+        use std::sync::{Arc, Mutex};
+
+        let flagged = "Flagged sentence. Ordinary sentence.";
+        let clean = "Ordinary sentence.";
+        for (engine, enabled, escalate, llm_enabled, text, expected_llm) in [
+            (Engine::Llm, true, true, true, flagged, Some(flagged)),
+            (Engine::Ner, true, true, true, flagged, None),
+            (Engine::Tiered, true, false, true, flagged, None),
+            (Engine::Tiered, false, true, true, flagged, None),
+            (Engine::Tiered, true, true, false, flagged, None),
+            (Engine::Tiered, true, true, true, clean, None),
+            (Engine::Tiered, true, true, true, flagged, Some("Flagged sentence.")),
+        ] {
+            let ner_calls = Arc::new(Mutex::new(Vec::new()));
+            let llm_calls = Arc::new(Mutex::new(Vec::new()));
+            let detector = build_detector(
+                engine,
+                || Box::new(RecordingDetector { name: "ner", calls: Arc::clone(&ner_calls) }),
+                || ContextDetector::new(ContextConfig {
+                    enabled, threshold: 0.62, action: "warn".into(), escalate_to_llm: escalate,
+                }, Box::new(ScriptedEmbedder)),
+                || (llm_enabled, Box::new(RecordingDetector { name: "llm", calls: Arc::clone(&llm_calls) })),
+            );
+            let policy = PolicyIndex::from_json(None);
+            let scan = detector.scan_prompt(text, &policy);
+            assert_eq!(scan.context.is_some(), engine == Engine::Tiered);
+            if let Some(context) = scan.context {
+                assert_eq!(context.status, if enabled { LlmStatus::Ok } else { LlmStatus::Disabled });
+                assert_eq!(!context.flagged_sentences.is_empty(), enabled && text == flagged);
+            }
+            let ner = ner_calls.lock().unwrap();
+            let llm = llm_calls.lock().unwrap();
+            assert_eq!(ner.as_slice(), if engine == Engine::Llm { Vec::new() } else { vec![text] });
+            assert_eq!(llm.as_slice(), expected_llm.into_iter().collect::<Vec<_>>());
+        }
+    }
+
 }

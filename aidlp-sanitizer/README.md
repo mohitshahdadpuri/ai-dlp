@@ -465,3 +465,37 @@ unavailable, the host logs why and continues with deterministic detection.
 For Windows packages, place the same files in the crate's `models/gliner`
 directory and pass `-IncludeNerModels` to either `install/build-msi.ps1` or
 `install/build-portable.ps1`. Model weights are supplied separately.
+
+### Tiered contextual detection
+
+To enable Tier 2, use the following `detector` block in `aidlp-host.json`.
+
+```json
+{
+  "detector": {
+    "engine": "tiered",
+    "ner": { "modelDir": "models/gliner", "threshold": 0.5, "maxChars": 4000 },
+    "context": { "enabled": true, "threshold": 0.62, "action": "warn", "escalateToLlm": false }
+  }
+}
+```
+
+Tier 2 uses the same AllMiniLML6V2 model as `scan --classify`. Provision its
+fastembed cache beside the executable as `.fastembed_cache`, or set
+`FASTEMBED_CACHE_DIR` or `HF_HOME` to the cache root. An online
+`AIDLPAssist scan <file> --classify` run can populate the cache as part of
+provisioning. The tiered host reads these files locally and continues scanning
+with the available tiers if the cache is missing.
+
+Tier 2 reports categories and scores in `context.findings` and puts warnings in
+the existing `warnings` array. An explicit active category policy with an ID or name can block the content.
+An inactive or allow policy suppresses the warning. Redaction and replacement use spans from the entity
+detectors. Set `context.enabled` to false to turn off contextual analysis.
+
+Set both `context.escalateToLlm` and `llm.enabled` to true to send flagged
+sentences to the configured Ollama endpoint with the prompt timeout. Set
+`llm.endpoint` and `llm.fallbacks` for a shared office or Tailscale inference
+server. Escalation defaults to off.
+
+The host also accepts `detector.ner_model_dir` and `detector.llm_escalation` as
+aliases. The nested settings take precedence when both forms are present.

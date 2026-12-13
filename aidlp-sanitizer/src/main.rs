@@ -60,6 +60,7 @@ macro_rules! hlog {
 
 // Prompt-text scanning for the browser extension (the on-device replacement
 // for the DLP server's /api/text). Reached through the "scan_text" message.
+mod context;
 mod detector;
 mod ner;
 mod llm;
@@ -4142,41 +4143,42 @@ fn detector_config() -> &'static detector::DetectorConfig {
 fn entity_detector() -> &'static dyn detector::EntityDetector {
     ENTITY_DETECTOR.get_or_init(|| {
         let config = detector_config();
-        match config.engine {
-            detector::Engine::Ner => return Box::new(ner::NerDetector::new(config.ner.clone())),
-            detector::Engine::Tiered => {
-                return Box::new(detector::TieredDetector::new(Box::new(
-                    ner::NerDetector::new(config.ner.clone()),
-                )));
-            }
-            detector::Engine::Llm => {}
-        }
-
-        let mut cfg = llm::LlmConfig::from_sources(host_config().get("llm"), |k| std::env::var(k).ok());
-        cfg.prompt_path = resolve_near_exe(&cfg.prompt_path).to_string_lossy().into_owned();
-        if cfg.enabled {
-            hlog!(
-                LOG_INFO,
-                "llm detection on — model {} at {}{}, timeout {}ms, prompt {}{}",
-                cfg.model,
-                cfg.endpoint,
-                if cfg.fallbacks.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        ", fallback {}",
-                        cfg.fallbacks.iter().map(|t| format!("{} ({})", t.endpoint, t.model)).collect::<Vec<_>>().join(" then ")
-                    )
-                },
-                cfg.timeout_ms,
-                cfg.prompt_path,
-                if Path::new(&cfg.prompt_path).is_file() { "" } else { " (missing: using the built-in prompt)" }
-            );
-        } else {
-            hlog!(LOG_INFO, "llm detection off — prompts are scanned with regex detectors only");
-        }
-        Box::new(llm::LlmDetector::new(cfg))
+        detector::build_detector(
+            config.engine,
+            || Box::new(ner::NerDetector::new(config.ner.clone())),
+            || context::ContextDetector::new(config.context.clone(), Box::new(context::LocalMiniLm)),
+            configured_llm,
+        )
     }).as_ref()
+}
+
+fn configured_llm() -> (bool, Box<dyn detector::EntityDetector>) {
+    let mut cfg = llm::LlmConfig::from_sources(host_config().get("llm"), |k| std::env::var(k).ok());
+    cfg.prompt_path = resolve_near_exe(&cfg.prompt_path).to_string_lossy().into_owned();
+    if cfg.enabled {
+        hlog!(
+            LOG_INFO,
+            "llm detection on — model {} at {}{}, timeout {}ms, prompt {}{}",
+            cfg.model,
+            cfg.endpoint,
+            if cfg.fallbacks.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", fallback {}",
+                    cfg.fallbacks.iter().map(|t| format!("{} ({})", t.endpoint, t.model)).collect::<Vec<_>>().join(" then ")
+                )
+            },
+            cfg.timeout_ms,
+            cfg.prompt_path,
+            if Path::new(&cfg.prompt_path).is_file() { "" } else { " (missing: using the built-in prompt)" }
+        );
+    } else if detector_config().engine == detector::Engine::Llm {
+        hlog!(LOG_INFO, "llm detection off — prompts are scanned with regex detectors only");
+    } else {
+        hlog!(LOG_INFO, "llm escalation off via llm.enabled");
+    }
+    (cfg.enabled, Box::new(llm::LlmDetector::new(cfg)))
 }
 
 static HASH_SALT: OnceLock<String> = OnceLock::new();
@@ -4403,14 +4405,8 @@ fn host_handle(
             let started = std::time::Instant::now();
             let detectors = text_detectors(&resolve_near_exe(patterns_file))?;
             let policies = text_scan::PolicyIndex::from_json(msg.get("policies"));
-            // Model failures leave Tier 0 available. Skip model calls when
-            // every model-backed policy is disabled or allows the content.
-            let detector = entity_detector();
-            let llm = if policies.any_llm_detector_active() {
-                detector.detect(text, policies.custom_llm_detectors())
-            } else {
-                llm::LlmResult::disabled(detector.name())
-            };
+            let detection = entity_detector().scan_prompt(text, &policies);
+            let llm = detection.entities;
             let outcome = text_scan::scan_with_llm(text, &detectors, &policies, host_hash_salt(), &llm);
 
             let field = |k: &str| msg.get(k).and_then(|v| v.as_str()).unwrap_or("?");
@@ -4428,6 +4424,9 @@ fn host_handle(
             }
 
             let mut reply = outcome.json;
+            if let Some(report) = detection.context {
+                report.add_to_reply(&mut reply, &detector_config().context, &policies);
+            }
             reply["type"] = serde_json::json!("scan_text");
             reply["engine"] = serde_json::json!(detector_config().engine.as_str());
             reply["id"] = id;

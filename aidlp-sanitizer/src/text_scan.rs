@@ -544,7 +544,7 @@ impl PolicyIndex {
         LLM_DETECTORS.iter().find(|(n, _)| n.eq_ignore_ascii_case(kind)).copied()
     }
 
-    fn get(&self, detector: &str) -> Option<&Policy> {
+    pub(crate) fn get(&self, detector: &str) -> Option<&Policy> {
         self.by_detector.get(&detector.to_lowercase())
     }
 
