@@ -25,8 +25,56 @@ const LABELS: &[(&str, &str)] = &[
     ("password or credential", "CredentialsAndSecrets"),
 ];
 
-fn labels(custom: &[CustomLlmDetector]) -> Vec<(&str, &str)> {
-    LABELS
+const MULTILINGUAL_PII_LABELS: &[(&str, &str)] = &[
+    ("person", "PersonName"),
+    ("address", "Address"),
+    ("organization", "Organization"),
+    ("date of birth", "DateOfBirth"),
+    ("bank account number", "BankAccount"),
+    ("medical condition", "MedicalInfo"),
+    ("identity card number", "OtherPII"),
+    ("password", "CredentialsAndSecrets"),
+    ("date", "DateOfBirth"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    V21,
+    MultilingualPii,
+}
+
+impl Profile {
+    fn labels(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::V21 => LABELS,
+            Self::MultilingualPii => MULTILINGUAL_PII_LABELS,
+        }
+    }
+
+    fn threshold(self, label: (&str, &str), configured: Option<f64>) -> f64 {
+        if let Some(threshold) = configured {
+            return threshold;
+        }
+        match (self, label) {
+            (Self::MultilingualPii, ("address", "Address")) => 0.19,
+            (Self::MultilingualPii, ("person", "PersonName")) => 0.27,
+            (Self::MultilingualPii, ("date of birth", "DateOfBirth")) => 0.19,
+            (Self::MultilingualPii, ("date", "DateOfBirth")) => 0.17,
+            (Self::MultilingualPii, ("organization", "Organization")) => 0.55,
+            (Self::MultilingualPii, ("bank account number", "BankAccount")) => 0.42,
+            (Self::MultilingualPii, ("medical condition", "MedicalInfo")) => 0.45,
+            (
+                Self::MultilingualPii,
+                ("identity card number", "OtherPII") | ("password", "CredentialsAndSecrets"),
+            ) => 0.65,
+            _ => 0.5,
+        }
+    }
+}
+
+fn labels(profile: Profile, custom: &[CustomLlmDetector]) -> Vec<(&str, &str)> {
+    profile
+        .labels()
         .iter()
         .copied()
         .chain(
@@ -124,8 +172,13 @@ fn decode(
     labels: &[(&str, &str)],
     width: usize,
     logits: &[f32],
-    threshold: f64,
+    profile: Profile,
+    configured_threshold: Option<f64>,
 ) -> Vec<LlmEntity> {
+    let thresholds: Vec<_> = labels
+        .iter()
+        .map(|&label| profile.threshold(label, configured_threshold))
+        .collect();
     let mut candidates = Vec::new();
     for (index, logits) in logits.chunks_exact(labels.len()).enumerate() {
         let start = index / width;
@@ -135,30 +188,124 @@ fn decode(
         }
         for (label, &logit) in logits.iter().enumerate() {
             let score = 1.0 / (1.0 + (-f64::from(logit)).exp());
-            if score >= threshold {
-                candidates.push((score, start, end, label));
+            if score >= thresholds[label]
+                && (labels[label] != ("date", "DateOfBirth")
+                    || birth_date_context(&text[..words[start].start()]))
+            {
+                // Prefer a longer address when it scores close to a fragment.
+                let rank = if profile == Profile::MultilingualPii && labels[label].1 == "Address" {
+                    score + 0.02 * (end - start) as f64
+                } else {
+                    score
+                };
+                candidates.push((rank, start, end, label));
             }
         }
     }
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut occupied = vec![false; words.len()];
-    let mut entities = Vec::new();
+    let mut selected = Vec::new();
     for (_, start, end, label) in candidates {
         let positions = &mut occupied[start..=end];
         if !positions.iter().any(|&used| used) {
             positions.fill(true);
-            entities.push(LlmEntity {
-                kind: labels[label].1.to_string(),
-                value: text[words[start].start()..words[end].end()].to_string(),
-            });
+            selected.push((labels[label].1, words[start].start(), words[end].end()));
         }
     }
-    entities
+    let window_end = words.last().map_or(0, Match::end);
+    merge_addresses(&text[..window_end], selected)
+}
+
+fn birth_date_context(prefix: &str) -> bool {
+    static CUES: OnceLock<Regex> = OnceLock::new();
+    let cues = CUES.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:dob|date of birth|birth date|born|जन्मतिथि|जन्म की तारीख)\b")
+            .expect("valid birth date cues")
+    });
+    let start = prefix
+        .char_indices()
+        .rev()
+        .nth(47)
+        .map_or(0, |(offset, _)| offset);
+    let preceding = prefix[start..]
+        .rsplit([';', '.', '!', '?', '\n', '।'])
+        .next()
+        .unwrap_or("");
+    cues.is_match(preceding)
+}
+
+fn merge_addresses(text: &str, mut spans: Vec<(&str, usize, usize)>) -> Vec<LlmEntity> {
+    static POSTAL_SUFFIX: OnceLock<Regex> = OnceLock::new();
+    let postal = POSTAL_SUFFIX.get_or_init(|| {
+        // Allow a nearby locality and a numeric PIN/ZIP after a detected address.
+        Regex::new(concat!(
+            r"^[,\s]+",
+            r"(?:(?:[\p{Lu}\p{Lt}\p{Devanagari}][\p{L}\p{M}'-]*[ \t]+){1,4})?",
+            r"(?:[1-9][0-9]{5}|[0-9]{5})\b",
+        ))
+        .expect("valid postal suffix")
+    });
+    spans.sort_by_key(|&(_, start, _)| start);
+    let mut merged: Vec<(&str, usize, usize)> = Vec::with_capacity(spans.len());
+    for (kind, start, end) in spans {
+        if let Some((previous_kind, _, previous_end)) = merged.last_mut() {
+            if kind == "Address"
+                && *previous_kind == "Address"
+                && text[*previous_end..start]
+                    .chars()
+                    .all(|ch| ch == ',' || ch.is_whitespace())
+            {
+                *previous_end = end;
+                continue;
+            }
+        }
+        merged.push((kind, start, end));
+    }
+    merged
+        .iter()
+        .enumerate()
+        .map(|(index, &(kind, start, end))| {
+            let mut end = end;
+            if kind == "Address"
+                && !text[start..end]
+                    .split_whitespace()
+                    .last()
+                    .is_some_and(|word| {
+                        matches!(word.len(), 5 | 6)
+                            && word.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+            {
+                let limit = merged
+                    .get(index + 1)
+                    .map_or(text.len(), |&(_, start, _)| start);
+                if let Some(suffix) = postal.find(&text[end..limit]) {
+                    let after = end + suffix.end();
+                    // A truncated numeric token or decimal amount is not a PIN.
+                    let rest = &text[after..];
+                    if !rest.starts_with(char::is_alphanumeric)
+                        && !rest
+                            .strip_prefix(['.', '-'])
+                            .is_some_and(|tail| tail.starts_with(|ch: char| ch.is_ascii_digit()))
+                    {
+                        end = after;
+                    }
+                }
+            }
+            LlmEntity {
+                kind: kind.to_string(),
+                value: text[start..end].to_string(),
+            }
+        })
+        .collect()
 }
 
 struct ModelConfig {
     max_width: usize,
     max_len: usize,
+    ent_token: String,
+    sep_token: String,
+    class_token_index: Option<u32>,
+    profile: Profile,
 }
 
 impl ModelConfig {
@@ -175,7 +322,38 @@ impl ModelConfig {
             (1..=512).contains(&max_width) && max_len > 0,
             "invalid GLiNER span width or word limit"
         );
-        Ok(Self { max_width, max_len })
+        let token = |key, default: &str| {
+            json.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or(default)
+                .to_owned()
+        };
+        let ent_token = token("ent_token", "<<ENT>>");
+        let sep_token = token("sep_token", "<<SEP>>");
+        ensure!(
+            !ent_token.is_empty() && !sep_token.is_empty() && ent_token != sep_token,
+            "invalid GLiNER prompt markers"
+        );
+        let class_token_index = json
+            .get("class_token_index")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?;
+        let profile = if json.get("model_name").and_then(Value::as_str)
+            == Some("microsoft/mdeberta-v3-base")
+        {
+            Profile::MultilingualPii
+        } else {
+            Profile::V21
+        };
+        Ok(Self {
+            max_width,
+            max_len,
+            ent_token,
+            sep_token,
+            class_token_index,
+            profile,
+        })
     }
 }
 
@@ -189,18 +367,53 @@ struct Model {
 }
 
 fn model_path(dir: &Path) -> std::path::PathBuf {
-    let quantized = dir.join("model_quantized.onnx");
-    if quantized.is_file() {
-        quantized
+    model_path_for(dir, x86_without_vnni())
+}
+
+/// INT8 (U8S8) exports are tuned and accurate on VNNI CPUs, but ONNX Runtime's
+/// AVX2 U8S8 kernels saturate without VNNI, so prefer the U8U8 export there.
+fn model_path_for(dir: &Path, without_vnni: bool) -> std::path::PathBuf {
+    let order: [&str; 3] = if without_vnni {
+        ["model_uint8.onnx", "model_quantized.onnx", "model_int8.onnx"]
     } else {
-        dir.join("model.onnx")
+        ["model_quantized.onnx", "model_int8.onnx", "model_uint8.onnx"]
+    };
+    order
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| dir.join("model.onnx"))
+}
+
+fn x86_without_vnni() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        !std::arch::is_x86_feature_detected!("avx512vnni")
+            && !std::arch::is_x86_feature_detected!("avxvnni")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
     }
 }
 
 impl Model {
     fn load(dir: &Path) -> Result<Self> {
         let onnx = model_path(dir);
-        ensure!(onnx.is_file(), "missing model_quantized.onnx or model.onnx");
+        ensure!(
+            onnx.is_file(),
+            "missing model_uint8.onnx, model_quantized.onnx, model_int8.onnx or model.onnx"
+        );
+        if matches!(
+            onnx.file_name().and_then(|name| name.to_str()),
+            Some("model_int8.onnx" | "model_quantized.onnx")
+        ) && x86_without_vnni()
+        {
+            hlog!(
+                crate::LOG_WARN,
+                "INT8 (U8S8) GLiNER exports lose accuracy on CPUs without VNNI. Use model_uint8.onnx from the same export."
+            );
+        }
         let config = ModelConfig::from_json(
             serde_json::from_slice(
                 &std::fs::read(dir.join("gliner_config.json"))
@@ -210,12 +423,18 @@ impl Model {
         )?;
         let mut tokenizer = Tokenizer::from_file(dir.join("tokenizer.json"))
             .map_err(|e| anyhow::anyhow!("read tokenizer.json: {e}"))?;
-        for token in ["<<ENT>>", "<<SEP>>"] {
-            ensure!(
-                tokenizer.token_to_id(token).is_some(),
-                "missing tokenizer token {token}"
-            );
-        }
+        let ent_id = tokenizer
+            .token_to_id(&config.ent_token)
+            .with_context(|| format!("missing tokenizer token {}", config.ent_token))?;
+        ensure!(
+            config.class_token_index.is_none_or(|index| index == ent_id),
+            "GLiNER class_token_index does not match the tokenizer"
+        );
+        ensure!(
+            tokenizer.token_to_id(&config.sep_token).is_some(),
+            "missing tokenizer token {}",
+            config.sep_token
+        );
         let max_tokens = tokenizer
             .get_truncation()
             .map_or(512, |config| config.max_length);
@@ -275,13 +494,18 @@ impl Model {
         })
     }
 
-    fn infer(&self, text: &str, labels: &[(&str, &str)], threshold: f64) -> Result<Vec<LlmEntity>> {
+    fn infer(
+        &self,
+        text: &str,
+        labels: &[(&str, &str)],
+        threshold: Option<f64>,
+    ) -> Result<Vec<LlmEntity>> {
         let words = words(text);
         let mut prompt = Vec::with_capacity(labels.len() * 2 + 1);
         for &(label, _) in labels {
-            prompt.extend(["<<ENT>>", label]);
+            prompt.extend([self.config.ent_token.as_str(), label]);
         }
-        prompt.push("<<SEP>>");
+        prompt.push(self.config.sep_token.as_str());
         let mut entities = Vec::new();
         let mut remaining = words.as_slice();
         while !remaining.is_empty() {
@@ -322,7 +546,7 @@ impl Model {
         labels: &[(&str, &str)],
         encoding: &Encoding,
         prompt_len: usize,
-        threshold: f64,
+        threshold: Option<f64>,
     ) -> Result<Vec<LlmEntity>> {
         let count = words.len();
         let width = self.config.max_width;
@@ -361,7 +585,15 @@ impl Model {
             shape[..] == [1, count as i64, width as i64, labels.len() as i64],
             "unexpected GLiNER logits shape {shape}"
         );
-        Ok(decode(text, words, labels, width, logits, threshold))
+        Ok(decode(
+            text,
+            words,
+            labels,
+            width,
+            logits,
+            self.config.profile,
+            threshold,
+        ))
     }
 }
 
@@ -403,7 +635,7 @@ impl EntityDetector for NerDetector {
         let Ok(model) = self.model() else {
             return result;
         };
-        let labels = labels(custom);
+        let labels = labels(model.config.profile, custom);
         let max_chars = self.config.max_chars.clamp(1, usize::MAX as u64) as usize;
         result.status = LlmStatus::Ok;
         for chunk in chunks(text, max_chars) {
@@ -509,7 +741,7 @@ mod tests {
         logits[8] = 0.0; // Comma is exactly at the default threshold.
         logits[13] = 1.0; // Delhi
         logits[14] = 10.0; // Invalid end past Delhi.
-        let actual = decode(text, &tokens, &labels, 2, &logits, 0.51);
+        let actual = decode(text, &tokens, &labels, 2, &logits, Profile::V21, Some(0.51));
         assert_eq!(
             actual,
             [
@@ -524,9 +756,60 @@ mod tests {
             ]
         );
         assert_eq!(
-            decode(text, &tokens, &labels, 2, &logits, 0.5)[2].value,
+            decode(text, &tokens, &labels, 2, &logits, Profile::V21, Some(0.5))[1].value,
             ","
         );
+    }
+
+    #[test]
+    fn merges_address_fragments_with_locality_and_pin() {
+        let text = "Flat 2, गुलमोहर भवन, Pune 411045; 14 Hill Road 12345.67";
+        let spans = ["Flat 2", "गुलमोहर भवन", "14 Hill Road"]
+            .into_iter()
+            .map(|fragment| {
+                let start = text.find(fragment).unwrap();
+                ("Address", start, start + fragment.len())
+            })
+            .collect();
+        let entities = merge_addresses(text, spans);
+        assert_eq!(entities[0].value, "Flat 2, गुलमोहर भवन, Pune 411045");
+        assert_eq!(entities[1].value, "14 Hill Road");
+    }
+
+    #[test]
+    fn address_suffix_stops_before_other_entities() {
+        let text = "14 Hill Road 411045";
+        let entities = merge_addresses(text, vec![("Address", 0, 12), ("OtherPII", 13, 19)]);
+        assert_eq!(entities[0].value, "14 Hill Road");
+        assert_eq!(entities[1].value, "411045");
+    }
+
+    #[test]
+    fn date_alias_requires_nearby_birth_context() {
+        assert!(birth_date_context("DOB field: "));
+        assert!(birth_date_context("कृपया जन्मतिथि "));
+        assert!(!birth_date_context("DOB recorded. Invoice date "));
+        assert!(!birth_date_context("Delivery date: "));
+    }
+
+    #[test]
+    fn multilingual_config_sets_profile_and_accepts_prompt_markers() {
+        let config = ModelConfig::from_json(json!({
+            "model_name": "microsoft/mdeberta-v3-base", "max_width": 9, "max_len": 128,
+            "ent_token": "[ENT]", "sep_token": "[SEP]", "class_token_index": 250103
+        }))
+        .unwrap();
+        assert_eq!((config.max_width, config.max_len), (9, 128));
+        assert_eq!(
+            (config.ent_token.as_str(), config.sep_token.as_str()),
+            ("[ENT]", "[SEP]")
+        );
+        assert_eq!(config.class_token_index, Some(250103));
+        let address = ("address", "Address");
+        assert_eq!(config.profile.threshold(address, None), 0.19);
+        assert_eq!(config.profile.threshold(address, Some(0.8)), 0.8);
+        assert_eq!(Profile::V21.threshold(address, None), 0.5);
+        assert!(ModelConfig::from_json(json!({"ent_token":"[ENT]", "sep_token":"[ENT]"})).is_err());
     }
 
     #[test]
@@ -537,15 +820,17 @@ mod tests {
             prompt: String::new(),
             examples: Vec::new(),
         }];
-        let labels = labels(&custom);
-        for &(_, kind) in &labels[..LABELS.len()] {
-            assert!(
-                crate::text_scan::LLM_DETECTORS
-                    .iter()
-                    .any(|&(name, _)| name == kind)
-            );
+        for profile in [Profile::V21, Profile::MultilingualPii] {
+            let labels = labels(profile, &custom);
+            for &(_, kind) in &labels[..profile.labels().len()] {
+                assert!(
+                    crate::text_scan::LLM_DETECTORS
+                        .iter()
+                        .any(|&(name, _)| name == kind)
+                );
+            }
+            assert_eq!(labels.last(), Some(&("ProjectCodename", "ProjectCodename")));
         }
-        assert_eq!(labels.last(), Some(&("ProjectCodename", "ProjectCodename")));
     }
 
     #[test]
@@ -584,9 +869,18 @@ mod tests {
             .with_file_name("ner-model-path-test");
         std::fs::create_dir_all(&fixture).unwrap();
         let quantized = fixture.join("model_quantized.onnx");
+        let int8 = fixture.join("model_int8.onnx");
+        let uint8 = fixture.join("model_uint8.onnx");
         assert_eq!(model_path(&fixture), fixture.join("model.onnx"));
+        std::fs::write(&uint8, "").unwrap();
+        assert_eq!(model_path_for(&fixture, false), uint8);
+        assert_eq!(model_path_for(&fixture, true), uint8);
+        std::fs::write(&int8, "").unwrap();
+        assert_eq!(model_path_for(&fixture, false), int8);
+        assert_eq!(model_path_for(&fixture, true), uint8);
         std::fs::write(&quantized, "").unwrap();
-        assert_eq!(model_path(&fixture), quantized);
+        assert_eq!(model_path_for(&fixture, false), quantized);
+        assert_eq!(model_path_for(&fixture, true), uint8);
         std::fs::remove_dir_all(&fixture).unwrap();
         assert_eq!(ModelConfig::from_json(json!({})).unwrap().max_width, 12);
         assert_eq!(
@@ -619,13 +913,10 @@ mod tests {
     #[test]
     #[ignore = "requires a local GLiNER ONNX export in AIDLP_NER_MODEL_DIR"]
     fn real_gliner_model() {
-        let Ok(dir) = std::env::var("AIDLP_NER_MODEL_DIR") else {
-            return;
-        };
+        let dir = std::env::var("AIDLP_NER_MODEL_DIR").expect("set the model directory");
         let config = DetectorConfig::from_sources(None, |_| None);
         let detector = NerDetector::new(NerConfig {
             model_dir: dir,
-            threshold: 0.35,
             ..config.ner
         });
         assert!(detector.model().is_ok(), "{:?}", detector.model().err());

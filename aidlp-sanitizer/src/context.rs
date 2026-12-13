@@ -112,6 +112,41 @@ const PROTOTYPES: &[(&str, &[&str])] = &[
             "Improve this source code: public void reserve(Item item) { inventory.add(item); }",
         ],
     ),
+    (
+        "FinancialData",
+        &[
+            "The confidential draft accounts show the branch took in ₹14 lakh and still has ₹3 lakh due from clients.",
+            "Per the private cash report, operating expenses exceeded receipts by ₹9 lakh last month.",
+        ],
+    ),
+    (
+        "CorporateStrategy",
+        &[
+            "Keep the owners' plan to shut down the distribution business and sell its assets within the board.",
+            "The managing directors have agreed in private to shift clinic operations into a franchise network.",
+        ],
+    ),
+    (
+        "LegalAndContractual",
+        &[
+            "The draft amendment to the tenancy agreement permits cancellation if the premises fail inspection.",
+            "The restricted employment settlement waives further claims and restricts disclosure of its terms.",
+        ],
+    ),
+    (
+        "SecurityAndVulnerability",
+        &[
+            "The confidential access audit found former staff could still open restricted health records.",
+            "Our internal incident investigation found an administrative portal was accessible without a login.",
+        ],
+    ),
+    (
+        SOURCE_CODE,
+        &[
+            "fn staff_bonus(e: Employee) -> u64 { e.salary * private_payroll_rate }",
+            "function internalClaimScore(c) { return privateRates[c.plan] * c.risk; }",
+        ],
+    ),
 ];
 
 pub trait Embedder: Send + Sync {
@@ -138,13 +173,14 @@ fn local_model() -> Result<&'static Mutex<TextEmbedding>> {
     }
 
     let model = TextEmbedding::get_model_info(&EmbeddingModel::AllMiniLML6V2)?;
-    let cache = std::env::var_os("HF_HOME")
-        .map_or_else(|| PathBuf::from(fastembed::get_cache_dir()), PathBuf::from);
-    let cache = cache.join(format!("models--{}", model.model_code.replace('/', "--")));
-    let beside_exe = crate::resolve_near_exe(&cache.to_string_lossy());
-    let snapshot = cached_snapshot(&beside_exe, &model.model_file)
-        .or_else(|_| cached_snapshot(&cache, &model.model_file))
-        .context("MiniLM is unavailable in the local fastembed cache")?;
+    let fastembed = std::env::var_os("FASTEMBED_CACHE_DIR");
+    let hf_home = std::env::var_os("HF_HOME");
+    let roots = cache_roots(
+        fastembed.as_deref().map(Path::new),
+        hf_home.as_deref().map(Path::new),
+    );
+    let model_dir = format!("models--{}", model.model_code.replace('/', "--"));
+    let snapshot = find_cached_snapshot(&roots, &model_dir, &model.model_file)?;
     let read = |name: &str| {
         std::fs::read(snapshot.join(name)).with_context(|| format!("read cached MiniLM {name}"))
     };
@@ -164,14 +200,82 @@ fn local_model() -> Result<&'static Mutex<TextEmbedding>> {
     Ok(crate::EMBEDDING_MODEL.get_or_init(|| Arc::new(Mutex::new(model))))
 }
 
+fn cache_roots(fastembed: Option<&Path>, hf_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for root in [
+        fastembed.map(Path::to_path_buf),
+        hf_home.map(Path::to_path_buf),
+        hf_home.map(|home| home.join("hub")),
+        Some(PathBuf::from(".fastembed_cache")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+fn find_cached_snapshot(roots: &[PathBuf], model_dir: &str, model_file: &str) -> Result<PathBuf> {
+    let exe_dir = crate::resolve_near_exe(".");
+    let mut tried = Vec::new();
+    let mut last_error = None;
+    for root in roots {
+        let cache = root.join(model_dir);
+        let beside_exe = exe_dir.join(&cache);
+        let from_cwd = std::path::absolute(&cache).unwrap_or(cache);
+        for dir in [beside_exe, from_cwd] {
+            if tried.contains(&dir) {
+                continue;
+            }
+            match cached_snapshot(&dir, model_file) {
+                Ok(snapshot) => return Ok(snapshot),
+                Err(error) => last_error = Some(error),
+            }
+            tried.push(dir);
+        }
+    }
+    let paths = tried
+        .iter()
+        .map(|dir| dir.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let message = format!("MiniLM is unavailable in the local fastembed cache; looked in: {paths}");
+    match last_error {
+        Some(error) => Err(error.context(message)),
+        None => Err(anyhow::anyhow!("{message}")),
+    }
+}
+
 fn cached_snapshot(cache: &Path, model_file: &str) -> Result<PathBuf> {
-    let revision = std::fs::read_to_string(cache.join("refs/main"))?;
-    let revision = revision.trim();
-    ensure!(
-        revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "invalid MiniLM cache revision"
-    );
-    let snapshot = cache.join("snapshots").join(revision);
+    let snapshots = cache.join("snapshots");
+    let snapshot = match std::fs::read_to_string(cache.join("refs/main")) {
+        Ok(revision) => {
+            let revision = revision.trim();
+            ensure!(
+                revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "invalid MiniLM cache revision"
+            );
+            snapshots.join(revision)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut snapshot = None;
+            for entry in std::fs::read_dir(snapshots)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    ensure!(
+                        snapshot.is_none(),
+                        "multiple MiniLM snapshots without refs/main"
+                    );
+                    snapshot = Some(entry.path());
+                }
+            }
+            snapshot.context("no MiniLM snapshot without refs/main")?
+        }
+        Err(error) => return Err(error.into()),
+    };
     for file in [
         model_file,
         "tokenizer.json",
@@ -425,6 +529,95 @@ mod tests {
     use crate::llm::LlmResult;
     use crate::text_scan::{TextDetectors, scan_with_llm};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SnapshotCache(PathBuf);
+
+    impl SnapshotCache {
+        fn new() -> Self {
+            static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("aidlp-minilm-{}-{id}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn add_snapshot(&self, revision: &str) -> PathBuf {
+            let snapshot = self.0.join("snapshots").join(revision);
+            std::fs::create_dir_all(&snapshot).unwrap();
+            for file in [
+                "model.onnx",
+                "tokenizer.json",
+                "config.json",
+                "special_tokens_map.json",
+                "tokenizer_config.json",
+            ] {
+                std::fs::write(snapshot.join(file), []).unwrap();
+            }
+            snapshot
+        }
+    }
+
+    impl Drop for SnapshotCache {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn cache_root_precedence_and_deduplication() {
+        let home = Path::new("hf-cache");
+        let hub = home.join("hub");
+        assert_eq!(
+            cache_roots(Some(&hub), Some(home)),
+            [hub, home.to_path_buf(), PathBuf::from(".fastembed_cache")]
+        );
+    }
+
+    #[test]
+    fn cache_roots_include_hf_home_hub() {
+        let home = Path::new("hf-cache");
+        assert_eq!(
+            cache_roots(Some(Path::new("fastembed")), Some(home)),
+            [
+                PathBuf::from("fastembed"),
+                home.to_path_buf(),
+                home.join("hub"),
+                PathBuf::from(".fastembed_cache"),
+            ]
+        );
+    }
+
+    #[test]
+    fn cached_snapshot_uses_refs_main() {
+        let cache = SnapshotCache::new();
+        let revision = "a".repeat(40);
+        let expected = cache.add_snapshot(&revision);
+        cache.add_snapshot(&"b".repeat(40));
+        std::fs::create_dir(cache.0.join("refs")).unwrap();
+        let main = cache.0.join("refs/main");
+        std::fs::write(&main, format!("{revision}\n")).unwrap();
+        assert_eq!(cached_snapshot(&cache.0, "model.onnx").unwrap(), expected);
+        std::fs::write(main, "invalid").unwrap();
+        assert!(cached_snapshot(&cache.0, "model.onnx").is_err());
+    }
+
+    #[test]
+    fn cached_snapshot_accepts_one_snapshot_without_refs_main() {
+        let cache = SnapshotCache::new();
+        let expected = cache.add_snapshot(&"a".repeat(40));
+        assert_eq!(cached_snapshot(&cache.0, "model.onnx").unwrap(), expected);
+        std::fs::remove_file(expected.join("tokenizer.json")).unwrap();
+        assert!(cached_snapshot(&cache.0, "model.onnx").is_err());
+    }
+
+    #[test]
+    fn cached_snapshot_rejects_two_snapshots_without_refs_main() {
+        let cache = SnapshotCache::new();
+        cache.add_snapshot(&"a".repeat(40));
+        cache.add_snapshot(&"b".repeat(40));
+        let error = cached_snapshot(&cache.0, "model.onnx").unwrap_err();
+        assert!(error.to_string().contains("multiple MiniLM snapshots"));
+    }
 
     struct StubEmbedder {
         calls: Arc<AtomicUsize>,

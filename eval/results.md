@@ -1,5 +1,7 @@
 # PII Evaluation Results
 
+[M4 benchmark](../docs/TIERED_DETECTION_M4_BENCHMARK.md) compares the native regex, NER and tiered engines on the tune and holdout splits.
+
 ## Candidate results
 
 | Model | Precision | Recall | Clean false-positive rate | p50 | p95 | Resident size |
