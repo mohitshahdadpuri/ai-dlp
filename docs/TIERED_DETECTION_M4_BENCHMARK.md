@@ -175,18 +175,32 @@ recall for portability. ### Windows verification (`DESKTOP-2OH8J5E`, 2026-12-13)
 - Indian ID checksums on Windows holdout: **100% valid recall (12/12)**, **0% invalid FPs (0/12)** across all three engines.
 - `model_statuses: {ok: 134}` and `context_statuses: {ok: 134}` confirmed end-to-end on Windows.
 - Note: PeakWorkingSet64 RAM was not captured in this pass due to a filename typo in the temporary RAM probe script; the host completed all 134 holdout prompts inside its 500 MB cap on 7.89 GiB RAM with no errors.
-## uint8 re-tune (follow-up)
 
-The thresholds below apply to Multi PII v1 `model_uint8.onnx` (U8U8).
-The sweep reused cached logits from the 135 tune prompts. The `date` alias
-still requires a nearby birth cue. A validated regex finding now survives
+## uint8 re-tune experiments (follow-up)
+
+**Final decision:** this branch keeps the PR #4 thresholds on Multi PII v1
+`model_uint8.onnx` (U8U8): `address = 0.19`, `person = 0.27`, and
+birth-cued `date = 0.17`. Two uint8 tuning experiments,
+`0.18 / 0.21 / 0.09` and `0.18 / 0.24 / 0.09`, left Windows `tiered`
+clean-prompt FP at 6.8% (3/44), above the <=5% gate. The kept
+`0.19 / 0.27 / 0.17` thresholds were already verified on Windows
+(`DESKTOP-2OH8J5E`) at **2.3% `tiered` / 0.0% `ner` clean FP** on
+`model_uint8.onnx` (see "Windows verification (`DESKTOP-2OH8J5E`)" above).
+`PeakWorkingSet64` for `model_uint8.onnx` on that machine was
+**791.9 MiB** (`tiered`), 790.6 MiB (`ner`) and 15.3 MiB (`regex`),
+sampled during the `0.18 / 0.24 / 0.09` pass below; peak RAM depends on the
+model file, not the thresholds. The results below are kept as records of the
+rejected tuning experiments.
+
+In the experiments, the sweep reused cached logits from the 135 tune prompts.
+The `date` alias still requires a nearby birth cue. A validated regex finding now survives
 when a wider model span has the same policy action. The spans still merge
 for redaction.
 
-| GLiNER label | Old threshold | New threshold |
+| GLiNER label | Kept threshold (PR #4) | Experiment |
 |---|---:|---:|
 | `address` | 0.19 | 0.18 |
-| `person` | 0.27 | 0.24 (nudged from 0.21, see below) |
+| `person` | 0.27 | 0.21, then 0.24 (see below) |
 | `date of birth` | 0.19 | 0.19 |
 | `date` | 0.17 | 0.09 |
 | `organization` | 0.55 | 0.55 |
@@ -195,7 +209,7 @@ for redaction.
 | `identity card number` | 0.65 | 0.65 |
 | `password` | 0.65 | 0.65 |
 
-Linux release results on the tune split with the frozen settings. Latencies
+Experiment `0.18 / 0.21 / 0.09`: Linux release results on the tune split with the frozen settings. Latencies
 are warm round trips. The NER row uses the first of three repeat runs, which
 all agreed on the accuracy metrics. The first NER run flagged 3 of 46 clean
 prompts (6.5%) and measured 66.7% address precision and 83.8% personal
@@ -207,7 +221,7 @@ precision, with the same recall and checksum results.
 | ner | 70.6% / 54.5% (12/22) | 88.6% / 82.7% | 4.3% (2/46) | 100.0% (12/12) | 0.0% (0/12) | 21.7 / 27.7 |
 | regex | — / 0.0% (0/22) | 100.0% / 40.0% | 0.0% (0/46) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.3 |
 
-Linux release results on the holdout split (134 prompts, 44 clean), run once
+Experiment `0.18 / 0.21 / 0.09`: Linux release results on the holdout split (134 prompts, 44 clean), run once
 after the settings were frozen. Same host, `model_uint8.onnx` and MiniLM cache.
 
 | Engine | Address P / R | Personal P / R | Clean FP | Valid checksum recall | Invalid checksum FP | p50 / p95 ms |
@@ -219,15 +233,15 @@ after the settings were frozen. Same host, `model_uint8.onnx` and MiniLM cache.
 Tiered Tier 2 holdout: 89.5% P / 68.0% R, context-clean FP 0.9% (1/109).
 Holdout PersonName 82.4% P / 87.5% R and DateOfBirth 75.0% P / 85.7% R.
 Before the re-tune, uint8 holdout address recall was 57.9% (Linux `ner`) and
-47.4% (Windows `tiered`), so the re-tune lifted personal recall but did not
+47.4% (Windows `tiered`), so the experiment lifted personal recall but did not
 improve address recall on holdout. The address >=85% and personal recall >=90%
 gates are still missed.
 
-### Windows verification of re-tuned `model_uint8.onnx` (`DESKTOP-2OH8J5E`, 2026-12-13)
+### Windows verification of experiment `0.18 / 0.21 / 0.09` (`DESKTOP-2OH8J5E`, 2026-12-13)
 
 - Windows x64, AMD Ryzen 5 5600H (6 cores / 12 threads, AVX2, no VNNI), 7.89 GiB RAM, Rust 1.100.0, release build (`AIDLPAssist.exe`, single `ort v2.0.0-rc.12`).
 - Checks: `cargo test` passed (`120 passed, 0 failed, 1 ignored`), `cargo clippy --all-targets` passed (0 new warnings), and `cargo test --release real_gliner_model -- --ignored` passed (`1 passed` in 12.95s) with `model_uint8.onnx`.
-- Holdout split (134 prompts) with re-tuned `model_uint8.onnx` + local `fastembed` MiniLM cache (`FASTEMBED_CACHE_DIR`):
+- Holdout split (134 prompts) with experimental thresholds `address=0.18`, `person=0.21`, birth-cued `date=0.09` on `model_uint8.onnx` + local `fastembed` MiniLM cache (`FASTEMBED_CACHE_DIR`):
 
 | Engine / file | Cold start | Warm p50 / p95 | Address P / R | Personal P / R | Clean FP | Tier 2 context P / R / clean FP |
 |---|---|---|---|---|---|---|
@@ -240,11 +254,12 @@ gates are still missed.
 - Trade-off observed on Windows holdout: lowering `person` (`0.27 -> 0.21`) and `address` (`0.19 -> 0.18`) lifted Windows address recall (`47.4% -> 52.6%`) and personal recall (`71.8% -> 76.9%`), but pushed Windows `tiered` clean-prompt FP to **6.8% (3/44)** (above the <=5% gate; `ner` alone was 4.5% / 2/44) and lowered personal precision (`91.8% -> 84.5%`).
 - Note: PeakWorkingSet64 RAM was not captured in this pass due to a helper-name error in the temporary RAM probe script; the host completed all 134 holdout prompts inside its 500 MB cap on 7.89 GiB RAM with no errors.
 
-### `person` nudge 0.21 -> 0.24 (follow-up)
+### Experiment: `person` nudge 0.21 -> 0.24
 
 The Windows verification above showed `tiered` clean-prompt FP at 6.8% (3/44),
 above the <=5% gate, after `person` was lowered to 0.21. The `person`
-threshold is now **0.24**. All other thresholds in the table are unchanged.
+threshold was then tried at **0.24** as an experiment. All other experimental
+thresholds in the table were unchanged.
 
 Linux release results on the holdout split (134 prompts, 44 clean) with
 `person = 0.24`, `model_uint8.onnx` and the local MiniLM cache. Latencies are
@@ -262,7 +277,7 @@ Versus `person = 0.21` on Linux holdout, personal precision rose from 86.1% to
 Address results, clean FP and checksum results are unchanged. Tiered Tier 2 is
 unchanged at 89.5% P / 68.0% R with context-clean FP 0.9% (1/109).
 
-### Windows verification of `person=0.24` `model_uint8.onnx` (`DESKTOP-2OH8J5E`, 2026-12-13)
+### Windows verification of experiment `0.18 / 0.24 / 0.09`, `model_uint8.onnx` (`DESKTOP-2OH8J5E`, 2026-12-13)
 
 - Windows x64, AMD Ryzen 5 5600H (6 cores / 12 threads, AVX2, no VNNI), 7.89 GiB RAM, Rust 1.100.0, release build (`AIDLPAssist.exe`, 38.4 MB, single `ort v2.0.0-rc.12`).
 - Checks: `cargo test` passed (`120 passed, 0 failed, 1 ignored`), `cargo clippy --all-targets` passed (0 new warnings), and `cargo test --release real_gliner_model -- --ignored` passed (`1 passed` in 2.42s) with `model_uint8.onnx`.
@@ -277,3 +292,14 @@ unchanged at 89.5% P / 68.0% R with context-clean FP 0.9% (1/109).
 - Indian ID checksums on Windows holdout: **100% valid recall (12/12)**, **0% invalid FPs (0/12)** across all three engines.
 - `model_statuses: {ok: 134}` and `context_statuses: {ok: 134}` confirmed end-to-end on Windows.
 - Observation: nudging `person` from `0.21` to `0.24` removed 1 Windows personal TP (`60 -> 59`) without reducing the 2 Windows `ner` clean-prompt FPs (`4.5%` `ner`, `6.8%` `tiered`), indicating those 2 Windows FPs come from `address=0.18`, `date=0.09`, or `person > 0.24`.
+
+### Final threshold decision
+
+The `0.18 / 0.24 / 0.09` experiment kept Windows `tiered` clean-prompt FP at
+6.8% (3/44). Both uint8 tuning experiments were therefore rejected, and the
+shipped thresholds stay at the PR #4 values: `address = 0.19`,
+`person = 0.27`, birth-cued `date = 0.17`. On Windows
+(`DESKTOP-2OH8J5E`) these kept thresholds measured **2.3% `tiered` / 0.0%
+`ner` clean FP** on `model_uint8.onnx`, within the <=5% gate. This branch
+keeps the universal `model_uint8.onnx` standardization and the checksum
+overlap fix.

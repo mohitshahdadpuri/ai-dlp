@@ -56,10 +56,10 @@ impl Profile {
             return threshold;
         }
         match (self, label) {
-            (Self::MultilingualPii, ("address", "Address")) => 0.18,
-            (Self::MultilingualPii, ("person", "PersonName")) => 0.24,
+            (Self::MultilingualPii, ("address", "Address")) => 0.19,
+            (Self::MultilingualPii, ("person", "PersonName")) => 0.27,
             (Self::MultilingualPii, ("date of birth", "DateOfBirth")) => 0.19,
-            (Self::MultilingualPii, ("date", "DateOfBirth")) => 0.09,
+            (Self::MultilingualPii, ("date", "DateOfBirth")) => 0.17,
             (Self::MultilingualPii, ("organization", "Organization")) => 0.55,
             (Self::MultilingualPii, ("bank account number", "BankAccount")) => 0.42,
             (Self::MultilingualPii, ("medical condition", "MedicalInfo")) => 0.45,
@@ -795,7 +795,7 @@ mod tests {
         );
         assert_eq!(config.class_token_index, Some(250103));
         let address = ("address", "Address");
-        assert_eq!(config.profile.threshold(address, None), 0.18);
+        assert_eq!(config.profile.threshold(address, None), 0.19);
         assert_eq!(config.profile.threshold(address, Some(0.8)), 0.8);
         assert_eq!(Profile::V21.threshold(address, None), 0.5);
         assert!(ModelConfig::from_json(json!({"ent_token":"[ENT]", "sep_token":"[ENT]"})).is_err());
