@@ -7,6 +7,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const SERVER_DIR = path.resolve(__dirname, '..');
+const SESSION_SECRET = 'test-session-secret-0123456789abcdef0123';
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -26,6 +27,7 @@ async function startServer(env = {}, { logDir } = {}) {
       ...process.env,
       PORT: String(port), HOST: '127.0.0.1', AIDLP_LOG_DIR: dir, AIDLP_SCAN_MODE: 'off',
       AIDLP_ADMIN_USER: 'admin', AIDLP_ADMIN_PASS: 'secret-pass-42',
+      AIDLP_SESSION_SECRET: SESSION_SECRET, AIDLP_ADMIN_TOKEN: '',
       ...env
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -48,19 +50,34 @@ async function startServer(env = {}, { logDir } = {}) {
   return { base, port, logDir: dir, proc, stop, output: () => output };
 }
 
-async function login(base, password = 'secret-pass-42') {
+async function login(base, password = 'secret-pass-42', username = 'admin') {
   const r = await fetch(`${base}/api/admin/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password })
+    body: JSON.stringify({ username, password })
   }).then((x) => x.json());
-  if (!r.token) throw new Error('login failed');
+  if (!r.token) throw new Error('login failed: ' + JSON.stringify(r));
   return r.token;
 }
 
-function api(base, token) {
+// Signs in like the console does and returns the session cookie ("name=value").
+async function loginCookie(base, password = 'secret-pass-42') {
+  const res = await fetch(`${base}/api/admin/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ username: 'admin', password })
+  });
+  const set = res.headers.get('set-cookie') || '';
+  if (!res.ok || !set) throw new Error('cookie login failed: ' + res.status);
+  return { cookie: set.split(';')[0], setCookie: set };
+}
+
+// token: an x-aidlp-admin-token value. opts.cookie / opts.origin send a
+// session cookie and an Origin header instead, the way the console does.
+function api(base, token, opts = {}) {
   const call = async (method, p, body) => {
-    const headers = {};
+    const headers = { ...(opts.headers || {}) };
     if (token) headers['x-aidlp-admin-token'] = token;
+    if (opts.cookie) headers.Cookie = opts.cookie;
+    if (opts.origin) headers.Origin = opts.origin;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const res = await fetch(base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await res.text();
@@ -74,4 +91,4 @@ function api(base, token) {
   };
 }
 
-module.exports = { startServer, login, api };
+module.exports = { startServer, login, loginCookie, api, SESSION_SECRET };

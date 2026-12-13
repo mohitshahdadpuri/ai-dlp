@@ -4,15 +4,23 @@ Stub PII/AV endpoint the `ai-dlp-capture` extension talks to.
 
 ```bash
 npm install
-node server.js          # http://localhost:3000
+cp .env.example .env    # then fill in the admin credentials (see below)
+AIDLP_ADMIN_USER=admin AIDLP_ADMIN_PASS='<long password>' \
+  AIDLP_SESSION_SECRET="$(openssl rand -hex 32)" node server.js   # http://localhost:3000
 PORT=3101 node server.js  # second instance, e.g. to test alongside a running one
 ```
 
+The server does not read `.env` itself; export the variables or let your host
+(Vercel, systemd, IIS) set them. `.env.example` lists every one.
+
 | Endpoint | Does |
 | --- | --- |
-| `POST /api/text` | **No longer called by the extension.** Prompt text is now scanned on the endpoint by the local host (`scan_text`), so it never reaches this server. Kept for reference and for `test/replace-action-test.js`; do not point new clients at it |
+| `POST /api/text` | **Admin; disabled on Vercel (404).** No longer called by the extension: prompt text is scanned on the endpoint by the local host (`scan_text`), so it never reaches this server. Kept as an admin diagnostic and for `test/replace-action-test.js`; do not point new clients at it |
 | `POST /api/file` | Saves the upload, virus-scans it, deletes + rejects it if flagged |
-| `GET /health` | Liveness |
+| `GET /health` | Liveness. No auth |
+| `POST /api/admin/login` | `{ username, password }` → sets an `HttpOnly; SameSite=Strict` session cookie (`Secure` over HTTPS) and returns `{ token, user, expiresAt, adminTokenRequired: true }`. 401 on bad credentials, 429 + `Retry-After` after 5 failures per IP in 15 min, 503 until the admin env vars are set |
+| `GET /api/admin/verify` | `{ authenticated, user, expiresAt, configured, adminTokenRequired }` for the cookie or `x-aidlp-admin-token` |
+| `POST /api/admin/logout` | Revokes the session server-side (its `jti` is denylisted until expiry) and clears the cookie |
 | `POST /api/history` | Endpoints report an action (categories, counts, override reasons; never values). No auth |
 | `GET /api/history` | **Admin.** Audit log, newest first. Filters: `outcome` (`block|redact|replace|warn|override|allow`), `tool`, `policyId`, `range` (`1h|24h|7d|30d`) or `since`/`until` (epoch ms), `includeClean=1`. Paging: `limit` (≤500) + `cursor` from `nextCursor`. Returns `facets` (counts per outcome and tool) |
 | `GET /api/history/export.csv` | **Admin.** Same filters, as a CSV attachment (formula-safe) |
@@ -26,16 +34,27 @@ PORT=3101 node server.js  # second instance, e.g. to test alongside a running on
 
 Set the Vercel Root Directory to `ai-dlp-server`. Leave the
 Framework Preset, Build Command, and Output Directory on project defaults
-so `vercel.json` can configure the build. The admin console has no sign-in:
-it is a POC demo, so anyone with the deployment URL can view and change the
-demo policies and audit log.
+so `vercel.json` can configure the build. Before the first deploy, set these
+in **Project Settings → Environment Variables** (Production and Preview):
+
+| Variable | Value |
+| --- | --- |
+| `AIDLP_ADMIN_USER` | the admin username |
+| `AIDLP_ADMIN_PASS` | a long, unique password |
+| `AIDLP_SESSION_SECRET` | a separate random value, e.g. `openssl rand -hex 32` |
+
+Without all three the console's sign-in and every admin API answer 503 (fail
+closed); the endpoint routes keep working. `/api/text` is disabled on Vercel.
 
 After deploying, open the deployment URL to reach `/admin/`. Check
 `/health` for API and scanner status.
 
 Vercel uses temporary per-instance storage for uploads, history, and policy
-changes. Admin sessions are stateless, signed, and expire after 12 hours, so
-they work across instances. This setup is for demos with sample data. For
+changes. Admin sessions are signed with `AIDLP_SESSION_SECRET` and expire after
+12 hours, so they work across instances. Sign-out revokes the session on the
+instance that handled it and clears the cookie; the revocation list and the
+login rate limiter are per instance, so on a multi-instance deploy rotate
+`AIDLP_SESSION_SECRET` to end every session at once. This setup is for demos with sample data. For
 durable DLP records and ClamAV scanning, run Express on a host with persistent
 storage and a configured scanner.
 
@@ -62,10 +81,23 @@ Sample data; regenerate with `npm run screenshots` (writes `docs/screenshots/`; 
 | **Audit log** ![Audit log](docs/screenshots/audit-log.png) | |
 | **Phone** ![Overview at phone width](docs/screenshots/overview-phone.png) | |
 
-There is no sign-in or sign-out: the console opens straight onto the overview,
-and the policy and audit APIs need no token. Changes are recorded as made by
-`admin`. `POST /api/admin/login`, `/verify` and `/logout` remain only for the
-browser extension's popup; no route requires the token they issue.
+### Sign-in
+
+The console opens on a sign-in screen (`#/login`) until `GET /api/admin/verify`
+reports a session, then returns to the screen that was asked for
+(`#/login?next=<route>`). The session is an `HttpOnly; SameSite=Strict` cookie
+(`Secure` over HTTPS / on Vercel / behind `x-forwarded-proto: https`); the page
+never holds the token. State-changing requests that rely on the cookie must
+carry a same-origin `Origin` or `Referer` (CSRF check). Any 401 sends the
+console back to sign-in, and the sidebar shows the signed-in user and a
+**Sign out** button that revokes the session on the server.
+
+The extension popup signs in through the same `/api/admin/login` and sends the
+returned token as `x-aidlp-admin-token`. An optional `AIDLP_ADMIN_TOKEN` is
+accepted in that header for scripts; the admin password itself is never
+accepted as a token. Admin routes send no `Access-Control-Allow-Origin`;
+only `GET /api/policies`, `POST /api/history`, `POST /api/file` and
+`GET /health` allow any origin. Changes are recorded against the signed-in user.
 History is capped at `AIDLP_HISTORY_MAX` entries (default 10000) and written at
 most once a second, plus on shutdown.
 

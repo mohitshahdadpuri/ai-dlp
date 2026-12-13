@@ -31,11 +31,17 @@ test('audit history API', async (t) => {
     assert.equal(bad.status, 400);
   });
 
-  await t.test('reading, exporting and stats need no sign-in (POC demo)', async () => {
+  await t.test('reading, exporting, stats and clearing need an admin', async () => {
     for (const p of ['/api/history', '/api/history/export.csv', '/api/stats']) {
-      assert.equal((await anon.get(p)).status, 200, p);
-      assert.equal((await api(srv.base, 'stale-token').get(p)).status, 200, p);
+      const r = await anon.get(p);
+      assert.equal(r.status, 401, p);
+      assert.equal(r.json.adminTokenRequired, true, p);
+      assert.ok(!r.text.includes('AKIA'), p);
+      assert.equal((await api(srv.base, 'stale-token').get(p)).status, 401, p);
+      assert.equal((await admin.get(p)).status, 200, p);
     }
+    assert.equal((await anon.del('/api/history')).status, 401);
+    assert.equal((await api(srv.base, 'secret-pass-42').get('/api/history')).status, 401, 'raw password is not a token');
   });
 
   await t.test('GET /api/history returns action/sent, filters and facets', async () => {

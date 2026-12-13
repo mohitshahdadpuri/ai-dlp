@@ -47,6 +47,11 @@ const TYPE = { redact: 'redaction', replace: 'replacement' };
     };
 
     await page.goto(`${srv.base}/admin/`);
+    await page.waitForSelector('[data-login]');
+    await shot('login');
+    await page.fill('#login-user', 'admin');
+    await page.fill('#login-pass', 'secret-pass-42');
+    await page.click('[data-submit]');
     await page.waitForSelector('[data-recent] table');
     await shot('overview');
 

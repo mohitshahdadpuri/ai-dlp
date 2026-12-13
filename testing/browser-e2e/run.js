@@ -532,6 +532,17 @@ async function main() {
   let polToggled = false;
   let customPolId = null;
   let adminToken = '';
+  // Policy writes need an admin session (server started with AIDLP_ADMIN_USER /
+  // AIDLP_ADMIN_PASS / AIDLP_SESSION_SECRET; pass the same AIDLP_ADMIN_PASS here).
+  async function serverAdminToken() {
+    if (adminToken) return adminToken;
+    const r = await fetch(`${SERVER}/api/admin/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: process.env.AIDLP_ADMIN_USER || 'admin', password: process.env.AIDLP_ADMIN_PASS || '' })
+    }).then((x) => x.json()).catch(() => ({}));
+    adminToken = r.token || '';
+    return adminToken;
+  }
   try {
     // ---------------------------------------------------------------- setup
     page = (await browser.pages())[0] || await browser.newPage();
@@ -967,7 +978,7 @@ async function main() {
     await section('Policy from the server');
     await test('POL-01', 'switch Tax identifiers off on the server → PAN goes through', async () => {
       const r = await fetch(`${SERVER}/api/policies/pol-tax-id`, { method: 'PATCH',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'inactive' }) });
+        headers: { 'content-type': 'application/json', 'x-aidlp-admin-token': await serverAdminToken() }, body: JSON.stringify({ status: 'inactive' }) });
       await step('Server: PATCH /api/policies/pol-tax-id → inactive (what an admin toggle does)');
       expect(r.ok, `PATCH failed: HTTP ${r.status}`);
       polToggled = true;
@@ -981,7 +992,7 @@ async function main() {
     });
     await test('POL-02', 'switch it back on → PAN removed again', async () => {
       const r = await fetch(`${SERVER}/api/policies/pol-tax-id`, { method: 'PATCH',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'active' }) });
+        headers: { 'content-type': 'application/json', 'x-aidlp-admin-token': await serverAdminToken() }, body: JSON.stringify({ status: 'active' }) });
       await step('Server: PATCH /api/policies/pol-tax-id → active');
       expect(r.ok, `PATCH failed: HTTP ${r.status}`);
       polToggled = false;
@@ -999,7 +1010,7 @@ async function main() {
       const loginRes = await fetch(`${SERVER}/api/admin/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: process.env.AIDLP_ADMIN_TOKEN || 'admin123' })
+        body: JSON.stringify({ username: 'admin', password: process.env.AIDLP_ADMIN_PASS || '' })
       });
       const loginJson = await loginRes.json();
       expect(loginRes.ok && loginJson.token, `Admin login failed: ${JSON.stringify(loginJson)}`);
@@ -1097,7 +1108,7 @@ async function main() {
       // POL-LLM-01 session, so this case stands on its own.
       const login = await fetch(`${SERVER}/api/admin/login`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: process.env.AIDLP_ADMIN_TOKEN || 'admin123' })
+        body: JSON.stringify({ username: 'admin', password: process.env.AIDLP_ADMIN_PASS || '' })
       }).then((r) => r.json());
       expect(login && login.token, `admin login failed: ${JSON.stringify(login)}`);
       const h = await fetch(`${SERVER}/api/history?includeClean=1&limit=500`, {
@@ -1132,7 +1143,7 @@ async function main() {
   } finally {
     if (polToggled) {
       await fetch(`${SERVER}/api/policies/pol-tax-id`, { method: 'PATCH',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'active' }) }).catch(() => {});
+        headers: { 'content-type': 'application/json', 'x-aidlp-admin-token': await serverAdminToken() }, body: JSON.stringify({ status: 'active' }) }).catch(() => {});
     }
     if (customPolId && adminToken) {
       await fetch(`${SERVER}/api/policies/${encodeURIComponent(customPolId)}`, { method: 'DELETE',

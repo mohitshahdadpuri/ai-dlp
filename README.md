@@ -133,7 +133,9 @@ Environment variables the server reads:
 | `PORT` / `HOST` | where to listen (defaults `3000` / `0.0.0.0`) |
 | `CLAMSCAN_PATH` | explicit path to `clamscan`; otherwise auto-detected, then PATH |
 | `AIDLP_BLOCKED_EXT` | comma-separated override for the extension blocklist |
-| `AIDLP_ADMIN_TOKEN` | if set, policy writes require the `x-aidlp-admin-token` header |
+| `AIDLP_ADMIN_USER` / `AIDLP_ADMIN_PASS` | **required** admin console sign-in; the server fails closed (admin routes answer 503) until set |
+| `AIDLP_SESSION_SECRET` | **required** separate random secret that signs admin sessions (`openssl rand -hex 32`) |
+| `AIDLP_ADMIN_TOKEN` | optional automation token, accepted only in the `x-aidlp-admin-token` header |
 
 Load order matters: `policy.js` must come before `content.js`, which refuses to
 run without it rather than falling back to hardcoded behaviour.
@@ -263,9 +265,11 @@ Server-side, edits persist to `logs/policy-overrides.json` as a diff against the
 shipped baseline, and `version` bumps on every accepted write.
 
 > **The role is a UI preference, not an access control.** It lives in extension
-> storage where any user can edit it. Set `AIDLP_ADMIN_TOKEN` on the server to
-> require a shared secret on writes; the popup grows a token field to match.
-> Left unset, *anyone can disable your blocking policies for every user*.
+> storage where any user can edit it. The server is what enforces access: every
+> policy write and the audit log require an admin session (sign in with
+> `AIDLP_ADMIN_USER` / `AIDLP_ADMIN_PASS`) sent as the `x-aidlp-admin-token`
+> header or the console's session cookie. Until those and
+> `AIDLP_SESSION_SECRET` are set, admin routes answer 503.
 
 ## User override — keeping a masked original
 

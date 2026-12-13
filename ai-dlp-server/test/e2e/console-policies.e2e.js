@@ -1,12 +1,12 @@
 'use strict';
-// Browser E2E: no sign-in, sidebar, Policies screen (filter, search, toggle,
+// Browser E2E: sign-in gate, sidebar, Policies screen (filter, search, toggle,
 // action/override, reset, delete), CSP and XSS safety.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, login, api } = require('../helpers');
 const { launch, toast } = require('./console-helpers');
 
-test('console: Policies screen (no sign-in)', async (t) => {
+test('console: Policies screen', async (t) => {
   const srv = await startServer();
   t.after(() => srv.stop());
   const token = await login(srv.base);
@@ -26,10 +26,17 @@ test('console: Policies screen (no sign-in)', async (t) => {
     assert.equal(res.headers()['cache-control'], 'no-store');
   });
 
-  await t.test('opens straight onto the overview, with no sign-in or sign-out', async () => {
+  await t.test('asks for sign-in, then lands on the overview with the signed-in user and Sign out', async () => {
+    await page.waitForSelector('[data-login]');
+    assert.match(page.url(), /#\/login(\?|$)/, 'redirected to sign-in');
+    assert.equal(await page.locator('.sidebar').count(), 0, 'no admin UI before sign-in');
+    await page.fill('#login-user', 'admin');
+    await page.fill('#login-pass', 'secret-pass-42');
+    await page.click('[data-submit]');
     await page.waitForSelector('#view .page');
     assert.match(page.url(), /#\/overview$/, 'lands on the overview');
-    assert.equal(await page.locator('.signin, input[type=password], [data-signout]').count(), 0);
+    assert.equal(await page.textContent('.sidebar [data-user]'), 'admin');
+    assert.equal(await page.locator('[data-signout]').count(), 1);
     await page.click('.nav:has-text("Policies")');
     await page.waitForSelector('table.data tbody tr');
     assert.match(page.url(), /#\/policies$/);

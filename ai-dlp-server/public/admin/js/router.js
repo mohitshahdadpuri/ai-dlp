@@ -6,7 +6,8 @@ export const ROUTES = [
   [/^\/policies\/([^/]+)\/edit$/, 'editor', (m) => ({ id: decodeURIComponent(m[1]) })],
   [/^\/policies\/([^/]+)$/, 'policies', (m) => ({ id: decodeURIComponent(m[1]) })],
   [/^\/import$/, 'import'],
-  [/^\/audit$/, 'audit']
+  [/^\/audit$/, 'audit'],
+  [/^\/login$/, 'login']
 ];
 
 // Returns { name, params, query, path } for a registered view, else null.
@@ -26,4 +27,13 @@ export function parseHash(hash, views) {
     }
   }
   return null;
+}
+
+// Where to go after signing in: only a registered, non-login route of this
+// console (never an absolute URL), else the default.
+export function safeNext(next, views, fallback = '/overview') {
+  const n = String(next || '');
+  if (!n.startsWith('/') || n.startsWith('//')) return fallback;
+  const r = parseHash('#' + n, views);
+  return r && r.name !== 'login' ? n : fallback;
 }

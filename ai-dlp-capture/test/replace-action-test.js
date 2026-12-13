@@ -20,13 +20,24 @@ const BASE = `http://127.0.0.1:${PORT}`;
 let pass = 0, fail = 0;
 const ok = (n, c, x) => { if (c) { pass++; console.log(`  ok   ${n}`); } else { fail++; console.log(`  FAIL ${n}${x ? ' — ' + x : ''}`); } };
 
+// /api/text and policy writes are admin-only; sign in once after boot.
+let TOKEN = '';
+const ADMIN_ENV = { AIDLP_ADMIN_USER: 'admin', AIDLP_ADMIN_PASS: 'replace-suite-pass', AIDLP_SESSION_SECRET: 'replace-suite-session-secret-0123456789' };
+const signIn = async () => {
+  const r = await (await fetch(`${BASE}/api/admin/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: ADMIN_ENV.AIDLP_ADMIN_PASS })
+  })).json();
+  TOKEN = r.token || '';
+};
+
 const post = async (text) => (await (await fetch(`${BASE}/api/text`, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'x-aidlp-admin-token': TOKEN },
   body: JSON.stringify({ tool: 'chatgpt', event: 'submit', text })
 })).json());
 
 const patch = async (id, body) => (await (await fetch(`${BASE}/api/policies/${id}`, {
-  method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+  method: 'PATCH', headers: { 'Content-Type': 'application/json', 'x-aidlp-admin-token': TOKEN },
   body: JSON.stringify(body)
 })).json());
 
@@ -69,11 +80,12 @@ function composerEdit(dom, el, subs, isTextarea) {
 (async () => {
   const srv = spawn('node', ['server.js'], {
     cwd: SERVER_DIR,
-    env: { ...process.env, PORT: String(PORT), AIDLP_LOG_DIR: '/tmp/replace-test-logs', AIDLP_HASH_SALT: 'suite-salt' }
+    env: { ...process.env, PORT: String(PORT), AIDLP_LOG_DIR: '/tmp/replace-test-logs', AIDLP_HASH_SALT: 'suite-salt', ...ADMIN_ENV }
   });
   let log = '';
   srv.stdout.on('data', d => log += d); srv.stderr.on('data', d => log += d);
   await new Promise(r => setTimeout(r, 1800));
+  await signIn();
 
   const PROMPT = 'contact neha.jsin@ksd.co about PAN ABCPE1234F please';
 
