@@ -629,6 +629,7 @@ struct Hit<'a> {
     name: &'a str,
     /// `"regex"` or `"llm"`.
     source: &'static str,
+    validated: bool,
     start: usize, // byte offsets into the text
     end: usize,
     disposition: Disposition,
@@ -695,6 +696,7 @@ pub fn scan_with_llm(
             hits.push(Hit {
                 name: &det.name,
                 source: "regex",
+                validated: det.validator.is_some(),
                 start: m.start(),
                 end: m.end(),
                 disposition,
@@ -740,7 +742,7 @@ pub fn scan_with_llm(
             let (disposition, policy) = disposition_for(policies, name);
             let replacement = (disposition == Disposition::Replace)
                 .then(|| placeholder_for(placeholder, &text[start..end], salt));
-            hits.push(Hit { name, source: "llm", start, end, disposition, policy, replacement });
+            hits.push(Hit { name, source: "llm", validated: false, start, end, disposition, policy, replacement });
             llm_hits += 1;
         }
     }
@@ -764,7 +766,7 @@ pub fn scan_with_llm(
                     let (disposition, policy) = disposition_for(policies, name);
                     let replacement = (disposition == Disposition::Replace)
                         .then(|| placeholder_for(placeholder, &text[start..end], salt));
-                    hits.push(Hit { name, source: "llm", start, end, disposition, policy, replacement });
+                    hits.push(Hit { name, source: "llm", validated: false, start, end, disposition, policy, replacement });
                     llm_hits += 1;
                 }
             }
@@ -989,6 +991,8 @@ fn strictness(d: Disposition) -> u8 {
 /// that is only warned about must still block). On an exact tie the earlier
 /// hit wins: regex hits arrive in patterns.json order (`CreditCard` before
 /// `Visa`), and before the LLM's.
+/// A validated regex hit also survives a wider model hit of equal strictness,
+/// so the verified identifier stays visible in the findings.
 fn drop_shadowed<'a>(hits: Vec<Hit<'a>>) -> Vec<Hit<'a>> {
     let covered_by_other = |i: usize| {
         let h = &hits[i];
@@ -997,6 +1001,7 @@ fn drop_shadowed<'a>(hits: Vec<Hit<'a>>) -> Vec<Hit<'a>> {
                 && o.start <= h.start
                 && o.end >= h.end
                 && strictness(o.disposition) >= strictness(h.disposition)
+                && !(h.validated && o.source == "llm" && o.disposition == h.disposition)
                 && ((o.end - o.start) > (h.end - h.start) || j < i)
         })
     };
@@ -1152,6 +1157,19 @@ mod tests {
             assert!(patterns_of(&outcome).is_empty(), "{value}: {}", outcome.json);
             assert_eq!(outcome.json["sanitizedText"], value);
         }
+    }
+
+    #[test]
+    fn wider_model_span_preserves_validated_regex_finding() {
+        let detectors = TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap();
+        let span = "Account 2345 6789 0124";
+        let text = format!("File for {span} today.");
+        let llm = llm_ok(&[("PersonName", span)]);
+        let outcome = scan_with_llm(&text, &detectors, &PolicyIndex::from_json(None), "test-salt", &llm);
+
+        assert_eq!(patterns_of(&outcome), ["PersonName", "Aadhar"]);
+        assert_eq!(outcome.json["matches"][1]["value"], "2345 6789 0124");
+        assert_eq!(outcome.json["sanitizedText"], format!("File for {REDACTION} today."));
     }
 
     #[test]

@@ -61,6 +61,11 @@ Source: "{#DataDir}patterns.json"; DestDir: "{app}"; Flags: ignoreversion
 ; an upgrade that overwrote it would throw away whatever was tuned.
 Source: "{#DataDir}aidlp-host.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "host-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef NerModelFile
+Source: "{#DataDir}models\gliner\{#NerModelFile}"; DestDir: "{app}\models\gliner"; Flags: ignoreversion
+Source: "{#DataDir}models\gliner\tokenizer.json"; DestDir: "{app}\models\gliner"; Flags: ignoreversion
+Source: "{#DataDir}models\gliner\gliner_config.json"; DestDir: "{app}\models\gliner"; Flags: ignoreversion
+#endif
 
 [Registry]
 ; The value is the manifest path; Chrome reads that file to learn the exe and

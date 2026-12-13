@@ -1,2 +1,3 @@
 build-installer.ps1 whitespace=cr-at-eol
 build-msi.ps1 whitespace=cr-at-eol
+setup.iss whitespace=cr-at-eol

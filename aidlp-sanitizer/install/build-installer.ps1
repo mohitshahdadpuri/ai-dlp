@@ -11,13 +11,18 @@
     .\build-installer.ps1
     .\build-installer.ps1 -SkipBuild            # binary is already current
     .\build-installer.ps1 -Version 0.2.0
+    .\build-installer.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
+    # Ship onnx/model_uint8.onnx (349 MB, U8U8) for all x86 CPUs.
+    # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
+    # Place it directly in models\gliner with tokenizer.json and gliner_config.json.
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
     [string]$Version,
     [string]$Iscc,
-    [string]$ExeName = 'AIDLPAssist.exe'
+    [string]$ExeName = 'AIDLPAssist.exe',
+    [switch]$IncludeNerModels
 )
 
 $ErrorActionPreference = 'Stop'
@@ -102,6 +107,20 @@ Write-Host "Compiler: $Iscc"
 # is a good way to confuse the next person reading this.
 $isccArgs = @("/DSourceDir=$releaseDir")
 if ($Version) { $isccArgs += "/DAppVersion=$Version" }
+if ($IncludeNerModels) {
+    $nerDir = Join-Path $crateRoot 'models\gliner'
+    $nerModel = 'model_uint8.onnx', 'model_quantized.onnx', 'model_int8.onnx', 'model.onnx' |
+        Where-Object { Test-Path -LiteralPath (Join-Path $nerDir $_) -PathType Leaf } |
+        Select-Object -First 1
+    if ($nerModel -and
+        (Test-Path -LiteralPath (Join-Path $nerDir 'tokenizer.json') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $nerDir 'gliner_config.json') -PathType Leaf)) {
+        $isccArgs += "/DNerModelFile=$nerModel"
+    }
+    else {
+        Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
+    }
+}
 $isccArgs += $iss
 
 & $Iscc @isccArgs
