@@ -92,6 +92,34 @@ h1:focus, main:focus { outline: none; }
 .live-sub { color: var(--nav-muted); font-size: 12px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #32D583; flex: none; }
 .dot.off { background: var(--warn-bar); }
+.who { display: flex; align-items: center; gap: 10px; padding: 0 4px; min-width: 0; }
+.avatar { flex: none; width: 32px; height: 32px; border-radius: 50%; background: var(--nav-active); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 13px; }
+.who-text { min-width: 0; }
+.who-label { color: var(--nav-muted); font-size: 11px; }
+.who-name { color: #fff; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.signout { background: transparent; border-color: var(--nav-active); color: var(--nav-ink); justify-content: flex-start; }
+.btn.signout:hover { background: var(--nav-hover); color: #fff; }
+
+/* ---------- sign-in ---------- */
+.login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 32px 16px;
+  background: radial-gradient(1200px 600px at 50% -10%, #E3EAFD 0%, var(--bg) 60%); }
+.login-card { width: 100%; max-width: 420px; padding: 32px; display: flex; flex-direction: column; gap: 20px; box-shadow: var(--shadow-lg); }
+.login-brand { display: flex; align-items: center; gap: 12px; }
+.login-brand-name { font-weight: 700; font-size: 16px; color: var(--ink); }
+.login-brand-sub { color: var(--subtle); font-size: 12px; }
+.login-card h1 { font-size: 24px; line-height: 32px; font-weight: 600; letter-spacing: -0.01em; }
+.login-card .sub { margin: 0; }
+.login-error { padding: 10px 14px; border-radius: var(--radius-sm); background: var(--block-bg); color: var(--block);
+  border: 1px solid var(--block-border); font-size: 13px; font-weight: 500; }
+.login-error:empty { display: none; }
+.pw-wrap { position: relative; display: flex; }
+.pw-wrap .input { padding-right: 72px; }
+.pw-toggle { position: absolute; right: 4px; top: 4px; height: 32px; min-width: 56px; padding: 0 10px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--accent); font-weight: 600; font-size: 13px; cursor: pointer; }
+.pw-toggle:hover { background: var(--accent-weak); }
+.login-foot { margin: 0; display: flex; align-items: center; gap: 6px; color: var(--subtle); font-size: 12px; }
+@media (max-width: 480px) { .login-card { padding: 24px 20px; } }
 
 /* ---------- page header ---------- */
 .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }

@@ -35,8 +35,14 @@ server from this worktree without disturbing any service already using port
 cd ai-dlp-server
 npm ci
 $env:PORT = '3001'
+$env:AIDLP_ADMIN_USER = 'admin'
+$env:AIDLP_ADMIN_PASS = '<e2e password>'
+$env:AIDLP_SESSION_SECRET = '<random 64 hex chars>'
 node server.js
 ```
+
+Run `run.js` with the same `AIDLP_ADMIN_PASS` in its environment: the policy
+toggles (POL-01/02) and admin checks sign in through `/api/admin/login`.
 
 Then run from the repository root:
 

@@ -41,8 +41,29 @@ test('policy API: kinds, change info, reset, validate', async (t) => {
     assert.equal(list.versionUpdatedAt, r.policy.updatedAt);
   });
 
-  await t.test('a PATCH without sign-in (POC demo) is attributed to the admin user', async () => {
-    const r = (await anon.patch('/api/policies/pol-device', { status: 'inactive' })).json;
+  await t.test('policy writes without sign-in are refused; nothing changes', async () => {
+    const before = (await anon.get('/api/policies')).json;
+    const attempts = [
+      ['patch', '/api/policies/pol-device', { status: 'inactive' }],
+      ['post', '/api/policies', { name: 'X', detectors: ['XDetector'], action: 'block' }],
+      ['post', '/api/policies/validate', { text: 'CodeName: internal names' }],
+      ['post', '/api/policies/upload', { text: 'CodeName: internal names' }],
+      ['post', '/api/policies/pol-device/reset', {}],
+      ['del', '/api/policies/pol-device']
+    ];
+    for (const [m, p, body] of attempts) {
+      const r = await anon[m](p, body);
+      assert.equal(r.status, 401, `${m} ${p}`);
+      assert.equal(r.json.adminTokenRequired, true);
+      assert.equal((await api(srv.base, 'forged.token')[m](p, body)).status, 401, `forged ${m} ${p}`);
+    }
+    const after = (await anon.get('/api/policies')).json;
+    assert.equal(after.version, before.version);
+    assert.equal(after.policies.length, before.policies.length);
+  });
+
+  await t.test('a signed-in PATCH is attributed to the admin user', async () => {
+    const r = (await admin.patch('/api/policies/pol-device', { status: 'inactive' })).json;
     assert.equal(r.success, true);
     assert.equal(r.policy.updatedBy, 'admin');
   });
@@ -95,7 +116,7 @@ test('policy API: kinds, change info, reset, validate', async (t) => {
     assert.deepEqual(text.json.errors.map((e) => e.line), [3, 4]);
 
     assert.equal((await admin.post('/api/policies/validate', {})).status, 400);
-    assert.equal((await anon.post('/api/policies/validate', { text: 'CodeName: internal names' })).status, 200, 'no sign-in needed');
+    assert.equal((await anon.post('/api/policies/validate', { text: 'CodeName: internal names' })).status, 401, 'sign-in needed');
   });
 
   await t.test('upload imports the valid rules and returns the errors', async () => {
@@ -123,32 +144,23 @@ test('policy API: kinds, change info, reset, validate', async (t) => {
   });
 });
 
-test('verify reports when the built-in demo password is in use', async (t) => {
-  const configured = await startServer();
-  t.after(() => configured.stop());
-  assert.equal((await api(configured.base).get('/api/admin/verify')).json.usingDefaultCredentials, false);
-
-  const demo = await startServer({ AIDLP_ADMIN_PASS: '' });
-  t.after(() => demo.stop());
-  assert.equal((await api(demo.base).get('/api/admin/verify')).json.usingDefaultCredentials, true);
-  await login(demo.base, 'admin123');
-});
-
 test('admin login session authenticates across independent server instances', async (t) => {
-  const secret = 'shared-cloud-admin-token';
-  const first = await startServer({ AIDLP_ADMIN_TOKEN: secret });
-  const second = await startServer({ AIDLP_ADMIN_TOKEN: secret });
+  // Both instances share AIDLP_SESSION_SECRET (as Vercel / Cloud Run instances do).
+  const first = await startServer();
+  const second = await startServer();
   t.after(() => first.stop());
   t.after(() => second.stop());
 
-  const loggedIn = await api(first.base).post('/api/admin/login', {
-    username: 'admin',
-    password: secret
-  });
+  const loggedIn = await api(first.base).post('/api/admin/login', { username: 'admin', password: 'secret-pass-42' });
   assert.equal(loggedIn.status, 200);
-  assert.notEqual(loggedIn.json.token, secret);
+  assert.notEqual(loggedIn.json.token, 'secret-pass-42');
+  assert.equal(loggedIn.json.adminTokenRequired, true);
 
   const secondInstance = api(second.base, loggedIn.json.token);
   assert.equal((await secondInstance.get('/api/admin/verify')).json.authenticated, true);
   assert.equal((await secondInstance.get('/api/history')).status, 200);
+
+  const other = await startServer({ AIDLP_SESSION_SECRET: 'a-different-secret-0123456789abcdef' });
+  t.after(() => other.stop());
+  assert.equal((await api(other.base, loggedIn.json.token).get('/api/history')).status, 401, 'secret rotation invalidates sessions');
 });

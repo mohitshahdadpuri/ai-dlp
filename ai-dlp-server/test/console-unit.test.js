@@ -46,3 +46,21 @@ test('parseHash resolves registered routes only', async () => {
   assert.equal(parseHash('#/audit', { policies: 1 }), null, 'unregistered view');
   assert.equal(parseHash('#/policies/%E0%A4%A', all), null, 'bad escape');
 });
+
+test('safeNext only returns to a registered console route', async () => {
+  const { safeNext } = await load('router.js');
+  const all = { overview: 1, policies: 1, editor: 1, import: 1, audit: 1, login: 1 };
+  assert.equal(safeNext('/audit?outcome=block', all), '/audit?outcome=block');
+  assert.equal(safeNext('/policies/pol-a', all), '/policies/pol-a');
+  assert.equal(safeNext('https://evil.example', all), '/overview');
+  assert.equal(safeNext('//evil.example/x', all), '/overview');
+  assert.equal(safeNext('/login', all), '/overview', 'never back to sign-in');
+  assert.equal(safeNext('/nope', all), '/overview');
+  assert.equal(safeNext('', all), '/overview');
+  assert.equal(safeNext(undefined, all, '/audit'), '/audit');
+});
+
+test('parseHash knows the sign-in route', async () => {
+  const { parseHash } = await load('router.js');
+  assert.deepEqual(parseHash('#/login?next=%2Faudit', { login: 1 }), { name: 'login', params: {}, query: { next: '/audit' }, path: '/login' });
+});

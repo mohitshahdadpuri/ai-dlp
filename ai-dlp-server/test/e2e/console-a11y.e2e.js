@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+const { signIn } = require('./console-helpers');
 const { startServer, login, api } = require('../helpers');
 
 const AXE = require.resolve('axe-core/axe.min.js');
@@ -48,6 +49,24 @@ test('console accessibility and cutover', async (t) => {
     }
     const r = await fetch(srv.base + '/admin', { redirect: 'manual' });
     assert.ok([301, 302].includes(r.status) && /\/admin\/$/.test(r.headers.get('location')), 'extension link /admin lands on /admin/');
+  });
+
+  await t.test('#/login has no WCAG A/AA violations, labelled fields and focus in the form', async () => {
+    await page.goto(`${srv.base}/admin/`);
+    await page.waitForSelector('[data-login]');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'login-user', 'focus starts in Username');
+    assert.equal(await page.getAttribute('#login-user', 'autocomplete'), 'username');
+    assert.equal(await page.getAttribute('#login-pass', 'autocomplete'), 'current-password');
+    assert.equal(await page.getAttribute('[data-error]', 'aria-live'), 'assertive');
+    assert.deepEqual(await axe(page), []);
+    await page.click('[data-submit]');
+    assert.match(await page.textContent('[data-error]'), /Enter your username and password/);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'login-user');
+    assert.deepEqual(await axe(page), [], 'error state too');
+  });
+
+  await t.test('signs in', async () => {
+    await signIn(page, srv.base);
   });
 
   await t.test('keyboard: skip link, heading focus on navigation', async () => {
@@ -96,7 +115,7 @@ test('console accessibility and cutover', async (t) => {
 
   await t.test('every screen fits a phone without horizontal scrolling', async () => {
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const route of ['#/overview', '#/policies', '#/policies/new', '#/import', '#/audit']) {
+    for (const route of ['#/overview', '#/policies', '#/policies/new', '#/import', '#/audit', '#/login']) {
       await page.goto(`${srv.base}/admin/${route}`);
       await page.waitForSelector('#view h1');
       await page.waitForTimeout(150);

@@ -163,6 +163,7 @@ export const icon = {
   download: (s) => svg('<path d="M12 4v11M7 10l5 5 5-5M4 20h16"/>', s),
   refresh: (s) => svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>', s),
   search: (s) => svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>', s),
-  lock: (s) => svg('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', s)
+  lock: (s) => svg('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', s),
+  logout: (s) => svg('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/>', s)
 };
 export const logo = (size = 30) => raw(`<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8 20 6v5.8c0 4.6-3.2 8.1-8 9.9-4.8-1.8-8-5.3-8-9.9V6z" fill="#3B6CF5"/><circle cx="12" cy="10.4" r="2" fill="#fff"/><path d="M12 12v3.4" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>`);

@@ -23,12 +23,39 @@ const logDir = process.env.AIDLP_LOG_DIR || path.join(dataDir, 'logs');
 fs.mkdirSync(uploadDir, { recursive: true });
 fs.mkdirSync(logDir, { recursive: true });
 
+// Behind Vercel / a reverse proxy, req.ip and req.protocol come from the
+// X-Forwarded-* headers. Only trust them where a proxy is known to set them.
+if (process.env.VERCEL === '1' || process.env.AIDLP_TRUST_PROXY) {
+    app.set('trust proxy', process.env.AIDLP_TRUST_PROXY || 1);
+}
+
 app.use(express.json({ limit: '20mb' }));
 
+// CORS. Only the endpoint-facing routes the extension and other agents call
+// are open to any origin. Admin routes (policy writes, audit, login) get no
+// Access-Control-Allow-Origin at all, so a browser only lets the console's own
+// origin read them. The extension's background worker has host permissions and
+// is not subject to CORS, so its admin popup keeps working.
+const PUBLIC_CORS_ROUTES = [
+    ['GET', '/api/policies'],
+    ['POST', '/api/history'],
+    ['POST', '/api/file'],
+    ['GET', '/health']
+];
+function isPublicCorsRoute(method, urlPath) {
+    const p = urlPath.replace(/\/+$/, '') || '/';
+    return PUBLIC_CORS_ROUTES.some(([m, route]) => m === method && route === p);
+}
 app.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-aidlp-admin-token');
+    const method = req.method === 'OPTIONS'
+        ? String(req.get('access-control-request-method') || '').toUpperCase()
+        : req.method === 'HEAD' ? 'GET' : req.method;
+    if (isPublicCorsRoute(method, req.path)) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    res.setHeader('Vary', 'Origin');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
 });
@@ -611,7 +638,17 @@ function scanFile(filePath) {
 // TEXT API
 // --------------------------------------------------
 
-app.post('/api/text', (req, res) => {
+// /api/text takes raw prompt text over the network. The extension no longer
+// calls it (prompts are scanned on the machine by the native host), so on a
+// hosted deployment it is switched off entirely, and elsewhere it is an admin
+// diagnostic behind requireAdmin. requireAdmin is a hoisted function declared
+// with the admin auth code further down.
+app.post('/api/text', (req, res, next) => {
+    if (process.env.VERCEL === '1') {
+        return res.status(404).json({ success: false, message: '/api/text is disabled on hosted deployments' });
+    }
+    next();
+}, (req, res, next) => requireAdmin(req, res, next), (req, res) => {
     const { tool, text } = req.body;
 
     if (!text) {
@@ -932,23 +969,78 @@ let POLICY_VERSION = 4;
 const overridesFile = path.join(logDir, 'policy-overrides.json');
 const customPoliciesFile = path.join(logDir, 'custom-policies.json');
 
-// POC demo: the admin console and the policy/audit APIs are open, with no
-// sign-in. Changing a policy here only changes this demo server's state.
-// The login/verify/logout endpoints below remain only because the browser
-// extension's popup still calls them; no route requires their token.
-const ADMIN_TOKEN = process.env.AIDLP_ADMIN_TOKEN || null;
-const ADMIN_USER = process.env.AIDLP_ADMIN_USER || 'admin';
-const ADMIN_PASS = process.env.AIDLP_ADMIN_PASS || 'admin123';
-const ADMIN_SESSION_SECRET = ADMIN_TOKEN || ADMIN_PASS;
-const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+// The admin console and the policy-write / audit APIs require an admin.
+// Endpoint routes (GET /api/policies, POST /api/history, POST /api/file,
+// GET /health) stay public so agents can fetch policy and report events.
+//
+// Fail closed: there is no built-in password. Until AIDLP_ADMIN_USER,
+// AIDLP_ADMIN_PASS and AIDLP_SESSION_SECRET are all set, sign-in and every
+// admin route answer 503.
+const env = (name) => {
+    const v = process.env[name];
+    return typeof v === 'string' && v.trim() ? v : null;
+};
+const ADMIN_USER = env('AIDLP_ADMIN_USER') ? env('AIDLP_ADMIN_USER').trim() : null;
+const ADMIN_PASS = env('AIDLP_ADMIN_PASS');
+const ADMIN_SESSION_SECRET = env('AIDLP_SESSION_SECRET');
+// Optional long-lived token for automation (CI, scripts). It is only ever
+// accepted in the x-aidlp-admin-token header, never as a sign-in password.
+const ADMIN_API_TOKEN = env('AIDLP_ADMIN_TOKEN');
+const ADMIN_CONFIGURED = Boolean(ADMIN_USER && ADMIN_PASS && ADMIN_SESSION_SECRET);
+const ADMIN_SESSION_TTL_MS = Math.max(60e3, Number(process.env.AIDLP_SESSION_TTL_MS) || 12 * 60 * 60 * 1000);
+const SESSION_COOKIE = 'aidlp_admin_session';
+const LOGIN_MAX_ATTEMPTS = Math.max(1, Number(process.env.AIDLP_LOGIN_MAX_ATTEMPTS) || 5);
+const LOGIN_WINDOW_MS = Math.max(1000, Number(process.env.AIDLP_LOGIN_WINDOW_MS) || 15 * 60 * 1000);
+
+if (!ADMIN_CONFIGURED) {
+    const missing = ['AIDLP_ADMIN_USER', 'AIDLP_ADMIN_PASS', 'AIDLP_SESSION_SECRET'].filter((n) => !env(n));
+    console.warn(`Admin sign-in DISABLED: set ${missing.join(', ')}. Admin routes answer 503 until then.`);
+} else {
+    if (ADMIN_SESSION_SECRET.length < 32) {
+        console.warn('AIDLP_SESSION_SECRET is shorter than 32 characters; use a long random value (openssl rand -hex 32).');
+    }
+    if (ADMIN_SESSION_SECRET === ADMIN_PASS) {
+        console.warn('AIDLP_SESSION_SECRET must not equal AIDLP_ADMIN_PASS; use a separate random value.');
+    }
+}
 
 function base64UrlEncode(value) {
     return Buffer.from(value).toString('base64')
         .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
+// Constant-time string comparison. Hashing first gives equal-length buffers,
+// so neither the content nor the length of the secret leaks through timing.
+function safeEqual(a, b) {
+    const ha = crypto.createHash('sha256').update(String(a)).digest();
+    const hb = crypto.createHash('sha256').update(String(b)).digest();
+    return crypto.timingSafeEqual(ha, hb);
+}
+
+// Server-side logout: revoked session ids until they would have expired.
+// In memory plus a best-effort file in logDir, so a restart keeps them.
+const revokedFile = path.join(logDir, 'revoked-sessions.json');
+const revokedSessions = new Map(); // jti -> exp (ms)
+try {
+    const saved = JSON.parse(fs.readFileSync(revokedFile, 'utf8'));
+    for (const [jti, exp] of Object.entries(saved || {})) if (Number(exp) > Date.now()) revokedSessions.set(jti, Number(exp));
+} catch (_) { /* none yet */ }
+function pruneRevoked() {
+    const now = Date.now();
+    for (const [jti, exp] of revokedSessions) if (exp <= now) revokedSessions.delete(jti);
+}
+function revokeSession(session) {
+    pruneRevoked();
+    revokedSessions.set(session.jti, session.exp);
+    try {
+        fs.writeFileSync(revokedFile, JSON.stringify(Object.fromEntries(revokedSessions)));
+    } catch (err) {
+        console.warn(`Could not persist revoked sessions: ${err.message}`);
+    }
+}
+
 function readAdminSession(token) {
-    if (typeof token !== 'string') return null;
+    if (!ADMIN_CONFIGURED || typeof token !== 'string' || token.length > 2048) return null;
     const parts = token.split('.');
     if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) return null;
 
@@ -959,28 +1051,127 @@ function readAdminSession(token) {
     try {
         const encodedPayload = parts[0].replace(/-/g, '+').replace(/_/g, '/');
         const payload = JSON.parse(Buffer.from(encodedPayload, 'base64').toString('utf8'));
-        if (typeof payload.user !== 'string' || !Number.isSafeInteger(payload.expiresAt) ||
-            payload.expiresAt <= Date.now()) return null;
-        return payload;
+        const now = Date.now();
+        if (typeof payload.sub !== 'string' || typeof payload.jti !== 'string' ||
+            !Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp)) return null;
+        if (payload.exp <= now || payload.iat > now + 60e3) return null;
+        if (revokedSessions.has(payload.jti)) return null;
+        // A session for a renamed admin is no longer valid.
+        if (payload.sub !== ADMIN_USER) return null;
+        return { user: payload.sub, iat: payload.iat, exp: payload.exp, jti: payload.jti };
     } catch (err) {
         return null;
     }
 }
 
 function createAdminSession(user) {
-    const payload = base64UrlEncode(JSON.stringify({
-        user,
-        expiresAt: Date.now() + ADMIN_SESSION_TTL_MS
-    }));
+    const iat = Date.now();
+    const session = { sub: user, iat, exp: iat + ADMIN_SESSION_TTL_MS, jti: crypto.randomBytes(16).toString('hex') };
+    const payload = base64UrlEncode(JSON.stringify(session));
     const signature = base64UrlEncode(crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest());
-    return `${payload}.${signature}`;
+    return { token: `${payload}.${signature}`, session };
 }
 
-function isTokenValid(token) {
-    if (!token || typeof token !== 'string') return false;
-    if (ADMIN_TOKEN && token === ADMIN_TOKEN) return true;
-    if (!ADMIN_TOKEN && token === ADMIN_PASS) return true;
-    return Boolean(readAdminSession(token));
+function parseCookies(req) {
+    const out = {};
+    for (const part of String(req.get('cookie') || '').split(';')) {
+        const i = part.indexOf('=');
+        if (i === -1) continue;
+        const k = part.slice(0, i).trim();
+        if (!k || Object.prototype.hasOwnProperty.call(out, k)) continue;
+        try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch (_) { /* bad escape */ }
+    }
+    return out;
+}
+
+// Secure everywhere except plain-HTTP local development and tests.
+function cookieIsSecure(req) {
+    return req.secure || process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' ||
+        String(req.get('x-forwarded-proto') || '').split(',')[0].trim() === 'https';
+}
+
+function sessionCookie(req, value, maxAgeSec) {
+    return [
+        `${SESSION_COOKIE}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Strict', `Max-Age=${maxAgeSec}`,
+        ...(cookieIsSecure(req) ? ['Secure'] : [])
+    ].join('; ');
+}
+
+function hostOf(value) {
+    try { return new URL(value).host; } catch (_) { return null; }
+}
+
+// CSRF for cookie sessions: a state-changing request must come from a page on
+// this same origin. SameSite=Strict already stops cross-site cookie sends;
+// this is the second layer (and covers same-site, different-origin hosts).
+// The host is compared rather than the full origin because a TLS-terminating
+// proxy may rewrite the scheme the server sees.
+function isSameOrigin(req) {
+    const supplied = req.get('origin') || req.get('referer');
+    if (!supplied || supplied === 'null') return false;
+    const host = req.get('host');
+    const h = hostOf(supplied);
+    return Boolean(host && h && h === host);
+}
+
+function notConfigured(res) {
+    return res.status(503).json({
+        success: false,
+        message: 'Admin sign-in is not configured on this server (set AIDLP_ADMIN_USER, AIDLP_ADMIN_PASS and AIDLP_SESSION_SECRET).',
+        adminTokenRequired: true
+    });
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+// Resolves the caller's admin identity: { user, via, session? } or null.
+function adminFromRequest(req) {
+    const header = req.get('x-aidlp-admin-token');
+    if (header) {
+        if (ADMIN_API_TOKEN && safeEqual(header, ADMIN_API_TOKEN)) return { user: ADMIN_USER || 'admin', via: 'api-token' };
+        const s = readAdminSession(header);
+        return s ? { user: s.user, via: 'header', session: s } : null;
+    }
+    const cookie = parseCookies(req)[SESSION_COOKIE];
+    if (cookie) {
+        const s = readAdminSession(cookie);
+        return s ? { user: s.user, via: 'cookie', session: s } : null;
+    }
+    return null;
+}
+
+// Admin routes: a session cookie (with a same-origin check on mutations) or an
+// x-aidlp-admin-token header (the extension popup, scripts).
+function requireAdmin(req, res, next) {
+    if (!ADMIN_CONFIGURED && !ADMIN_API_TOKEN) return notConfigured(res);
+    const admin = adminFromRequest(req);
+    if (!admin) {
+        return res.status(401).json({ success: false, message: 'Admin sign-in required', adminTokenRequired: true });
+    }
+    if (admin.via === 'cookie' && !SAFE_METHODS.has(req.method) && !isSameOrigin(req)) {
+        return res.status(403).json({ success: false, message: 'Cross-origin request refused', adminTokenRequired: true });
+    }
+    req.admin = admin;
+    next();
+}
+
+// Per-IP failed sign-in limiter: LOGIN_MAX_ATTEMPTS failures per LOGIN_WINDOW_MS.
+const loginFailures = new Map(); // ip -> { count, resetAt }
+function loginBlockedFor(ip) {
+    const rec = loginFailures.get(ip);
+    if (!rec) return 0;
+    if (rec.resetAt <= Date.now()) { loginFailures.delete(ip); return 0; }
+    return rec.count >= LOGIN_MAX_ATTEMPTS ? rec.resetAt - Date.now() : 0;
+}
+function noteLoginFailure(ip) {
+    const now = Date.now();
+    let rec = loginFailures.get(ip);
+    if (!rec || rec.resetAt <= now) rec = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+    rec.count++;
+    loginFailures.set(ip, rec);
+    if (loginFailures.size > 10000) {
+        for (const [k, v] of loginFailures) if (v.resetAt <= now) loginFailures.delete(k);
+    }
 }
 
 const EDITABLE_STATUS = new Set(['active', 'inactive']);
@@ -1038,11 +1229,10 @@ function savePolicyMeta() {
     }
 }
 
-// The admin a change is recorded against. There is no sign-in, so every
-// change is made as ADMIN_USER; an extension session still names its user.
+// The admin a change is recorded against: the signed-in user requireAdmin
+// resolved for this request.
 function actorOf(req) {
-    const session = readAdminSession(req.get('x-aidlp-admin-token'));
-    return session ? session.user : ADMIN_USER;
+    return (req.admin && req.admin.user) || ADMIN_USER || 'admin';
 }
 
 // Bump the version and stamp the policies a write touched.
@@ -1262,41 +1452,74 @@ indexDetectors();
 
 // ---- Admin Authentication Endpoints ---------------------------------------
 app.post('/api/admin/login', (req, res) => {
-    const { username, password, token } = req.body || {};
-    const expectedSecret = ADMIN_TOKEN || ADMIN_PASS;
-    const candidateSecret = token || password || '';
-    const userOk = token ? true : (!username || String(username).trim() === ADMIN_USER);
-    if (!userOk || !candidateSecret || candidateSecret !== expectedSecret) {
-        return res.status(401).json({ success: false, message: 'Invalid admin credentials or token' });
+    if (!ADMIN_CONFIGURED) return notConfigured(res);
+    // A web page on another origin may not sign a browser in (login CSRF).
+    // Browser extensions (chrome-extension://, moz-extension://) and non-browser
+    // clients (no Origin) are allowed.
+    const origin = req.get('origin');
+    if (origin && /^https?:/i.test(origin) && hostOf(origin) !== req.get('host')) {
+        return res.status(403).json({ success: false, message: 'Cross-origin sign-in refused' });
     }
-    const sessionToken = createAdminSession(ADMIN_USER);
+
+    const ip = req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
+    const waitMs = loginBlockedFor(ip);
+    if (waitMs > 0) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(waitMs / 1000))));
+        return res.status(429).json({ success: false, message: 'Too many sign-in attempts. Try again later.' });
+    }
+
+    const { username, password } = req.body || {};
+    const user = typeof username === 'string' ? username.trim() : '';
+    const pass = typeof password === 'string' ? password : '';
+    // Both comparisons always run, so a wrong username takes as long as a
+    // wrong password.
+    const userOk = safeEqual(user, ADMIN_USER);
+    const passOk = safeEqual(pass, ADMIN_PASS);
+    if (!user || !pass || !userOk || !passOk) {
+        noteLoginFailure(ip);
+        return res.status(401).json({ success: false, message: 'Invalid username or password' });
+    }
+
+    loginFailures.delete(ip);
+    const { token, session } = createAdminSession(ADMIN_USER);
+    res.setHeader('Set-Cookie', sessionCookie(req, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)));
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
         success: true,
-        token: sessionToken,
+        // For the extension popup, which sends it back as x-aidlp-admin-token.
+        // The console relies on the HttpOnly cookie and does not keep it.
+        token,
         user: ADMIN_USER,
-        adminTokenRequired: false
+        expiresAt: new Date(session.exp).toISOString(),
+        adminTokenRequired: true
     });
 });
 
 app.get('/api/admin/verify', (req, res) => {
-    const tok = req.get('x-aidlp-admin-token') || '';
-    const authenticated = isTokenValid(tok);
+    const admin = (ADMIN_CONFIGURED || ADMIN_API_TOKEN) ? adminFromRequest(req) : null;
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
         success: true,
-        authenticated,
-        user: authenticated ? ADMIN_USER : null,
-        adminTokenRequired: false,
-        // True while the built-in POC password is the only credential, so the
-        // sign-in page can say so instead of every deployment advertising it.
-        usingDefaultCredentials: !ADMIN_TOKEN && !process.env.AIDLP_ADMIN_PASS
+        authenticated: Boolean(admin),
+        user: admin ? admin.user : null,
+        expiresAt: admin && admin.session ? new Date(admin.session.exp).toISOString() : null,
+        configured: ADMIN_CONFIGURED,
+        adminTokenRequired: true
     });
 });
 
 app.post('/api/admin/logout', (req, res) => {
-    // Sessions are stateless so any Vercel/Cloud Run instance can validate them.
-    // The console clears its copy on logout; changing the configured secret
-    // invalidates all previously issued sessions.
-    res.json({ success: true });
+    const viaCookie = !req.get('x-aidlp-admin-token') && Boolean(parseCookies(req)[SESSION_COOKIE]);
+    if (viaCookie && !isSameOrigin(req)) {
+        return res.status(403).json({ success: false, message: 'Cross-origin request refused' });
+    }
+    const admin = ADMIN_CONFIGURED ? adminFromRequest(req) : null;
+    // Real logout: the session id is denylisted until it would have expired,
+    // so a copied token or cookie stops working too.
+    if (admin && admin.session) revokeSession(admin.session);
+    res.setHeader('Set-Cookie', sessionCookie(req, '', 0));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, revoked: Boolean(admin && admin.session) });
 });
 
 
@@ -1332,13 +1555,13 @@ app.get('/api/policies', (req, res) => {
         version: POLICY_VERSION,
         generatedAt: new Date().toISOString(),
         versionUpdatedAt,
-        adminTokenRequired: false,
+        adminTokenRequired: true,
         policies: POLICIES.map(decoratePolicy)
     });
 });
 
 // Create one custom policy (including Ollama extraction rules).
-app.post('/api/policies', (req, res) => {
+app.post('/api/policies', requireAdmin, (req, res) => {
     const pol = upsertPolicy(req.body);
     if (!pol) {
         return res.status(400).json({
@@ -1388,7 +1611,7 @@ function parsePolicyPack(body) {
 const PACK_SHAPE_MESSAGE = 'Send { policies: [...] }, a JSON array, or { text: "Detector | action | prompt" }';
 
 // Dry run of an upload: what would be imported, nothing is saved.
-app.post('/api/policies/validate', (req, res) => {
+app.post('/api/policies/validate', requireAdmin, (req, res) => {
     const { rules, errors, empty } = parsePolicyPack(req.body);
     if (empty) return res.status(400).json({ success: false, message: PACK_SHAPE_MESSAGE, rules: [], errors: [] });
     res.json({
@@ -1403,7 +1626,7 @@ app.post('/api/policies/validate', (req, res) => {
 });
 
 // Upload a JSON policy pack or line-delimited text rules.
-app.post('/api/policies/upload', (req, res) => {
+app.post('/api/policies/upload', requireAdmin, (req, res) => {
     const { rules, errors, empty } = parsePolicyPack(req.body);
     if (empty) return res.status(400).json({ success: false, message: PACK_SHAPE_MESSAGE });
 
@@ -1427,7 +1650,7 @@ app.post('/api/policies/upload', (req, res) => {
 });
 
 // Delete a custom policy definition.
-app.delete('/api/policies/:id', (req, res) => {
+app.delete('/api/policies/:id', requireAdmin, (req, res) => {
     const idx = POLICIES.findIndex((p) => p.id === req.params.id);
     if (idx === -1) {
         return res.status(404).json({ success: false, message: `No policy with id ${req.params.id}` });
@@ -1448,7 +1671,7 @@ app.delete('/api/policies/:id', (req, res) => {
 // The version bumps on every accepted write so a client can tell its cached set
 // is stale. Responds with the full updated policy rather than an ack, so the
 // console renders server truth instead of assuming its optimistic edit stuck.
-app.patch('/api/policies/:id', (req, res) => {
+app.patch('/api/policies/:id', requireAdmin, (req, res) => {
     const pol = POLICIES.find((p) => p.id === req.params.id);
     if (!pol) {
         return res.status(404).json({ success: false, message: `No policy with id ${req.params.id}` });
@@ -1524,7 +1747,7 @@ app.patch('/api/policies/:id', (req, res) => {
 });
 
 // Put a built-in policy back to its shipped status, action and override.
-app.post('/api/policies/:id/reset', (req, res) => {
+app.post('/api/policies/:id/reset', requireAdmin, (req, res) => {
     const pol = POLICIES.find((p) => p.id === req.params.id);
     if (!pol) {
         return res.status(404).json({ success: false, message: `No policy with id ${req.params.id}` });
@@ -1598,12 +1821,12 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     });
 }
 
-app.get('/api/history', (req, res) => {
+app.get('/api/history', requireAdmin, (req, res) => {
     const result = historyQuery.queryHistory(history, req.query);
     res.json({ success: true, ...result });
 });
 
-app.get('/api/history/export.csv', (req, res) => {
+app.get('/api/history/export.csv', requireAdmin, (req, res) => {
     const rows = historyQuery.exportRows(history, req.query);
     const date = new Date().toISOString().slice(0, 10);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -1611,7 +1834,7 @@ app.get('/api/history/export.csv', (req, res) => {
     res.send(historyQuery.toCsv(rows));
 });
 
-app.get('/api/stats', (req, res) => {
+app.get('/api/stats', requireAdmin, (req, res) => {
     res.json({ success: true, ...historyQuery.computeStats(history, req.query.window) });
 });
 
@@ -1634,11 +1857,11 @@ app.post('/api/history', (req, res) => {
     res.json({ success: true, entry });
 });
 
-app.delete('/api/history', (req, res) => {
+app.delete('/api/history', requireAdmin, (req, res) => {
     const cleared = history.length;
     history = [];
     writeHistoryNow();
-    console.log(`Audit history cleared by admin (${cleared} entries)`);
+    console.log(`Audit history cleared by ${actorOf(req)} (${cleared} entries)`);
     res.json({ success: true, cleared });
 });
 
@@ -1707,4 +1930,4 @@ app.listen(PORT, HOST, () => {
         );
         console.warn('  see SETUP-CLAMAV.md to install it');
     }
-});
+});

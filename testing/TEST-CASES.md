@@ -174,7 +174,7 @@ mode **mask**, "When an upload contains sensitive data" **upload the sanitized c
 | CON-08 | Drag by the **dotted grip** to the top-left corner, then open history | The panel opens down and to the right, inside the window. Dragging the logo itself does nothing |
 | CON-09 | Reload the page | The dock comes back where you left it |
 | CON-10 | Resize the window narrow | The dock re-anchors and stays visible |
-| CON-11 | Sign in (`curl -X POST -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin123"}' http://127.0.0.1:3000/api/admin/login`), then `curl -H 'x-aidlp-admin-token: <token>' 'http://127.0.0.1:3000/api/history?includeClean=1'`. Without the header the server answers 401 | Entries for your actions, with categories and counts only. Search the output for `ABCPE1234F`: **not present** |
+| CON-11 | Start the server with `AIDLP_ADMIN_USER=admin AIDLP_ADMIN_PASS=<pass> AIDLP_SESSION_SECRET=<random>`. Open `http://127.0.0.1:3000/admin/#/audit`: the console shows the sign-in screen (`#/login?next=%2Faudit`). Sign in → the audit log opens, the sidebar shows **Signed in as admin** and **Sign out**. From a shell: `curl -X POST -H 'Content-Type: application/json' -d '{"username":"admin","password":"<pass>"}' http://127.0.0.1:3000/api/admin/login`, then `curl -H 'x-aidlp-admin-token: <token>' 'http://127.0.0.1:3000/api/history?includeClean=1'`. Without the header the server answers 401; with the raw password as the header, 401; `POST /api/admin/logout` with the header, then the same token answers 401 | Entries for your actions, with categories and counts only. Search the output for `ABCPE1234F`: **not present**. Sign out in the console returns to the sign-in screen |
 
 ---
 
@@ -191,7 +191,7 @@ mode **mask**, "When an upload contains sensitive data" **upload the sanitized c
 | ROLE-04 | Switch **Tax identifiers** back on → repeat ROLE-03 | PAN redacted again |
 | ROLE-05 | Admin: switch **Malicious file upload** off → API engine → attach `installer.exe` | Accepted (the policy no longer blocks); the server logs that it was allowed. Switch it back on |
 | ROLE-06 | Stop the server → Admin toggles any policy | The switch flips, then **rolls back** with an error. Restart the server |
-| ROLE-07 | Restart the server with `AIDLP_ADMIN_TOKEN=s3cret node server.js`, then `curl -X PATCH -H "Content-Type: application/json" -d "{\"status\":\"inactive\"}" http://127.0.0.1:3000/api/policies/pol-tax-id` | HTTP 403 `Admin token required`. Adding `-H "x-aidlp-admin-token: s3cret"` succeeds; set the status back to `active` the same way. The popup has no token field on this branch (K-4), so the console toggle also gets 403 here. Restart the server without the token afterwards |
+| ROLE-07 | With the server running with admin credentials (CON-11), `curl -X PATCH -H "Content-Type: application/json" -d "{\"status\":\"inactive\"}" http://127.0.0.1:3000/api/policies/pol-tax-id`. Then restart without `AIDLP_SESSION_SECRET` and repeat, and try `POST /api/admin/login` | First: HTTP 401 `Admin sign-in required` (`adminTokenRequired: true`); adding `-H "x-aidlp-admin-token: <session token>"` succeeds, set the status back to `active` the same way. The popup's admin sign-in sends that header, so its toggles work once signed in. Without the session secret: login and the PATCH answer **503** (fail closed, no default password). Six wrong passwords in a row from one IP: the sixth answers **429** with `Retry-After` |
 
 ---
 

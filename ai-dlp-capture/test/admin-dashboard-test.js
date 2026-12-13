@@ -31,6 +31,8 @@ function ok(name, cond, detail = '') {
       AIDLP_SCAN_MODE: 'off',
       AIDLP_ADMIN_USER: 'admin',
       AIDLP_ADMIN_PASS: 'secret-pass-42',
+      AIDLP_SESSION_SECRET: 'dashboard-test-session-secret-0123456789',
+      AIDLP_ADMIN_TOKEN: '',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
