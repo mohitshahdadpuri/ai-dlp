@@ -1,6 +1,7 @@
 """Run the labelled eval set through the native host, end to end.
 
-    python tools/eval_host.py                       # model from aidlp-host.json / env
+    python tools/eval_host.py                       # engine from aidlp-host.json / env
+    python tools/eval_host.py --engine tiered       # use Tier 0 in M1
     AIDLP_LLM_ENDPOINT=http://127.0.0.1:11434/api/chat python tools/eval_host.py
 
 eval/run_eval.py measures the model alone. This measures what a user gets:
@@ -16,6 +17,7 @@ Reports:
   clean prompts flagged    clean prompts where anything was masked
   latency p50 / p95        host round trip per prompt
 """
+import argparse
 import json
 import os
 import statistics
@@ -27,13 +29,25 @@ import scan_text  # noqa: E402  (send, recv, policies, DEFAULT_EXE)
 
 import subprocess  # noqa: E402
 
-EVAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "eval", "prompts.jsonl")
+EVAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "eval", "prompts.jsonl")
 
 
 def main():
-    rows = [json.loads(l) for l in open(EVAL, encoding="utf-8") if l.strip()]
-    proc = subprocess.Popen([os.path.abspath(scan_text.DEFAULT_EXE), "chrome-extension://test/"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    parser = argparse.ArgumentParser(description="Run the labelled eval through the native host.")
+    parser.add_argument("--engine", choices=("tiered", "ner", "llm"),
+                        help="override the host's configured engine")
+    parser.add_argument("--exe", default=scan_text.DEFAULT_EXE,
+                        help="path to the native host executable")
+    args = parser.parse_args()
+    with open(EVAL, encoding="utf-8") as dataset:
+        rows = [json.loads(line) for line in dataset if line.strip()]
+
+    env = os.environ.copy()
+    if args.engine is not None:
+        env["AIDLP_DETECTOR_ENGINE"] = args.engine
+    proc = subprocess.Popen([os.path.abspath(args.exe), "chrome-extension://test/"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env=env)
     pols = scan_text.policies(all_replace=True)
 
     tp = fp = fn = 0
