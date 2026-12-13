@@ -223,4 +223,19 @@ Before the re-tune, uint8 holdout address recall was 57.9% (Linux `ner`) and
 improve address recall on holdout. The address >=85% and personal recall >=90%
 gates are still missed.
 
-Windows verification of the re-tuned uint8 thresholds is pending.
+### Windows verification of re-tuned `model_uint8.onnx` (`DESKTOP-2OH8J5E`, 2026-12-13)
+
+- Windows x64, AMD Ryzen 5 5600H (6 cores / 12 threads, AVX2, no VNNI), 7.89 GiB RAM, Rust 1.100.0, release build (`AIDLPAssist.exe`, single `ort v2.0.0-rc.12`).
+- Checks: `cargo test` passed (`120 passed, 0 failed, 1 ignored`), `cargo clippy --all-targets` passed (0 new warnings), and `cargo test --release real_gliner_model -- --ignored` passed (`1 passed` in 12.95s) with `model_uint8.onnx`.
+- Holdout split (134 prompts) with re-tuned `model_uint8.onnx` + local `fastembed` MiniLM cache (`FASTEMBED_CACHE_DIR`):
+
+| Engine / file | Cold start | Warm p50 / p95 | Address P / R | Personal P / R | Clean FP | Tier 2 context P / R / clean FP |
+|---|---|---|---|---|---|---|
+| tiered / `model_uint8.onnx` | 7,816 ms | 70.7 / 97.3 ms | 66.7% / 52.6% (10/19) | 84.5% / 76.9% (60/78) | 6.8% (3/44) | 89.5% / 68.0% / 0.9% (1/109) |
+| ner / `model_uint8.onnx` | 2,975 ms | 53.7 / 77.7 ms | 66.7% / 52.6% (10/19) | 84.5% / 76.9% (60/78) | 4.5% (2/44) | n/a |
+| regex | 83 ms | 0.53 / 0.79 ms | n/a / 0.0% (0/19) | 96.9% / 39.7% (31/78) | 0.0% (0/44) | n/a |
+
+- Indian ID checksums on Windows holdout: **100% valid recall (12/12)**, **0% invalid FPs (0/12)** across all three engines.
+- `model_statuses: {ok: 134}` and `context_statuses: {ok: 134}` confirmed end-to-end on Windows.
+- Trade-off observed on Windows holdout: lowering `person` (`0.27 -> 0.21`) and `address` (`0.19 -> 0.18`) lifted Windows address recall (`47.4% -> 52.6%`) and personal recall (`71.8% -> 76.9%`), but pushed Windows `tiered` clean-prompt FP to **6.8% (3/44)** (above the <=5% gate; `ner` alone was 4.5% / 2/44) and lowered personal precision (`91.8% -> 84.5%`).
+- Note: PeakWorkingSet64 RAM was not captured in this pass due to a helper-name error in the temporary RAM probe script; the host completed all 134 holdout prompts inside its 500 MB cap on 7.89 GiB RAM with no errors.
