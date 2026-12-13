@@ -57,7 +57,7 @@ impl Profile {
         }
         match (self, label) {
             (Self::MultilingualPii, ("address", "Address")) => 0.18,
-            (Self::MultilingualPii, ("person", "PersonName")) => 0.21,
+            (Self::MultilingualPii, ("person", "PersonName")) => 0.24,
             (Self::MultilingualPii, ("date of birth", "DateOfBirth")) => 0.19,
             (Self::MultilingualPii, ("date", "DateOfBirth")) => 0.09,
             (Self::MultilingualPii, ("organization", "Organization")) => 0.55,

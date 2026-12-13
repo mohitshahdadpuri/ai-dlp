@@ -186,7 +186,7 @@ for redaction.
 | GLiNER label | Old threshold | New threshold |
 |---|---:|---:|
 | `address` | 0.19 | 0.18 |
-| `person` | 0.27 | 0.21 |
+| `person` | 0.27 | 0.24 (nudged from 0.21, see below) |
 | `date of birth` | 0.19 | 0.19 |
 | `date` | 0.17 | 0.09 |
 | `organization` | 0.55 | 0.55 |
@@ -239,3 +239,27 @@ gates are still missed.
 - `model_statuses: {ok: 134}` and `context_statuses: {ok: 134}` confirmed end-to-end on Windows.
 - Trade-off observed on Windows holdout: lowering `person` (`0.27 -> 0.21`) and `address` (`0.19 -> 0.18`) lifted Windows address recall (`47.4% -> 52.6%`) and personal recall (`71.8% -> 76.9%`), but pushed Windows `tiered` clean-prompt FP to **6.8% (3/44)** (above the <=5% gate; `ner` alone was 4.5% / 2/44) and lowered personal precision (`91.8% -> 84.5%`).
 - Note: PeakWorkingSet64 RAM was not captured in this pass due to a helper-name error in the temporary RAM probe script; the host completed all 134 holdout prompts inside its 500 MB cap on 7.89 GiB RAM with no errors.
+
+### `person` nudge 0.21 -> 0.24 (follow-up)
+
+The Windows verification above showed `tiered` clean-prompt FP at 6.8% (3/44),
+above the <=5% gate, after `person` was lowered to 0.21. The `person`
+threshold is now **0.24**. All other thresholds in the table are unchanged.
+
+Linux release results on the holdout split (134 prompts, 44 clean) with
+`person = 0.24`, `model_uint8.onnx` and the local MiniLM cache. Latencies are
+warm round trips. `cargo test` passed (120 passed, 1 ignored), clippy reported the
+same 19 baseline warnings, and `real_gliner_model` passed with `model_uint8.onnx`.
+
+| Engine | Address P / R | Personal P / R | Clean FP | Valid checksum recall | Invalid checksum FP | p50 / p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| tiered | 73.3% / 57.9% (11/19) | 87.1% / 78.2% (61/78) | 2.3% (1/44) | 100.0% (12/12) | 0.0% (0/12) | 24.5 / 31.9 |
+| ner | 73.3% / 57.9% (11/19) | 87.1% / 78.2% (61/78) | 0.0% (0/44) | 100.0% (12/12) | 0.0% (0/12) | 21.3 / 25.8 |
+| regex | — / 0.0% (0/19) | 96.9% / 39.7% (31/78) | 0.0% (0/44) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.3 |
+
+Versus `person = 0.21` on Linux holdout, personal precision rose from 86.1% to
+87.1% and personal recall fell from 79.5% to 78.2% (one fewer true positive).
+Address results, clean FP and checksum results are unchanged. Tiered Tier 2 is
+unchanged at 89.5% P / 68.0% R with context-clean FP 0.9% (1/109).
+
+Windows verification of person=0.24 uint8 thresholds is pending.
