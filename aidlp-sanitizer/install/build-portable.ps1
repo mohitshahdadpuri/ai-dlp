@@ -13,8 +13,10 @@
     .\build-portable.ps1 -SkipBuild                 # target\release is current
     .\build-portable.ps1 -LlmEndpoint http://host:11434/api/chat
     .\build-portable.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
-    # models\gliner must contain model_quantized.onnx (preferred) or model.onnx,
-    # plus tokenizer.json and gliner_config.json from the same GLiNER export.
+    # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0, 349 MB INT8).
+    # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
+    # Place onnx/model_int8.onnx, tokenizer.json and gliner_config.json in models\gliner.
+    # Existing model_quantized.onnx and model.onnx exports are also accepted.
 #>
 [CmdletBinding()]
 param(
@@ -62,6 +64,7 @@ Get-ChildItem -LiteralPath $models -File | Copy-Item -Destination $bundleModels
 if ($IncludeNerModels) {
     $nerDir = Join-Path $models 'gliner'
     $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $nerDir 'model_int8.onnx') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $nerDir 'model.onnx') -PathType Leaf)
     if ($hasOnnx -and
         (Test-Path -LiteralPath (Join-Path $nerDir 'tokenizer.json') -PathType Leaf) -and
@@ -70,6 +73,7 @@ if ($IncludeNerModels) {
     }
     else {
         Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
+        Write-Warning "See the recommended INT8 export at https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
     }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'prompts') -Destination $bundle -Recurse

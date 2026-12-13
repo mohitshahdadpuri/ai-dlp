@@ -112,6 +112,41 @@ const PROTOTYPES: &[(&str, &[&str])] = &[
             "Improve this source code: public void reserve(Item item) { inventory.add(item); }",
         ],
     ),
+    (
+        "FinancialData",
+        &[
+            "The confidential draft accounts show the branch took in ₹14 lakh and still has ₹3 lakh due from clients.",
+            "Per the private cash report, operating expenses exceeded receipts by ₹9 lakh last month.",
+        ],
+    ),
+    (
+        "CorporateStrategy",
+        &[
+            "Keep the owners' plan to shut down the distribution business and sell its assets within the board.",
+            "The managing directors have agreed in private to shift clinic operations into a franchise network.",
+        ],
+    ),
+    (
+        "LegalAndContractual",
+        &[
+            "The draft amendment to the tenancy agreement permits cancellation if the premises fail inspection.",
+            "The restricted employment settlement waives further claims and restricts disclosure of its terms.",
+        ],
+    ),
+    (
+        "SecurityAndVulnerability",
+        &[
+            "The confidential access audit found former staff could still open restricted health records.",
+            "Our internal incident investigation found an administrative portal was accessible without a login.",
+        ],
+    ),
+    (
+        SOURCE_CODE,
+        &[
+            "fn staff_bonus(e: Employee) -> u64 { e.salary * private_payroll_rate }",
+            "function internalClaimScore(c) { return privateRates[c.plan] * c.risk; }",
+        ],
+    ),
 ];
 
 pub trait Embedder: Send + Sync {

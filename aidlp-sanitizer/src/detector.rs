@@ -29,7 +29,7 @@ impl Engine {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NerConfig {
     pub model_dir: String,
-    pub threshold: f64,
+    pub threshold: Option<f64>,
     pub max_chars: u64,
 }
 
@@ -80,12 +80,12 @@ impl DetectorConfig {
                     .or_else(|| ner.get("modelDir").and_then(Value::as_str).map(str::to_owned))
                     .or_else(|| file.get("ner_model_dir").and_then(Value::as_str).map(str::to_owned))
                     .unwrap_or_else(|| "models/gliner".into()),
-                threshold: ner.get("threshold").and_then(Value::as_f64).unwrap_or(0.5),
+                threshold: ner.get("threshold").and_then(Value::as_f64),
                 max_chars: ner.get("maxChars").and_then(Value::as_u64).unwrap_or(4000),
             },
             context: ContextConfig {
                 enabled: context.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                threshold: context.get("threshold").and_then(Value::as_f64).unwrap_or(0.62),
+                threshold: context.get("threshold").and_then(Value::as_f64).unwrap_or(0.40),
                 action: context.get("action").and_then(Value::as_str).unwrap_or("warn").to_string(),
                 escalate_to_llm: context.get("escalateToLlm").and_then(Value::as_bool)
                     .or_else(|| file.get("llm_escalation").and_then(Value::as_bool))
@@ -275,10 +275,10 @@ mod tests {
             let config = DetectorConfig::from_sources(file, |_| None);
             assert_eq!(config.engine, Engine::Llm);
             assert_eq!(config.ner.model_dir, "models/gliner");
-            assert_eq!(config.ner.threshold, 0.5);
+            assert_eq!(config.ner.threshold, None);
             assert_eq!(config.ner.max_chars, 4000);
             assert!(config.context.enabled);
-            assert_eq!(config.context.threshold, 0.62);
+            assert_eq!(config.context.threshold, 0.40);
             assert_eq!(config.context.action, "warn");
             assert!(!config.context.escalate_to_llm);
         }
@@ -296,7 +296,7 @@ mod tests {
             });
             let config = DetectorConfig::from_sources(Some(&file), |_| None);
             assert_eq!(config.engine, expected);
-            assert_eq!(config.ner, NerConfig { model_dir: "demo".into(), threshold: 0.7, max_chars: 6000 });
+            assert_eq!(config.ner, NerConfig { model_dir: "demo".into(), threshold: Some(0.7), max_chars: 6000 });
             assert_eq!(config.context, ContextConfig {
                 enabled: false, threshold: 0.8, action: "block".into(), escalate_to_llm: true,
             });

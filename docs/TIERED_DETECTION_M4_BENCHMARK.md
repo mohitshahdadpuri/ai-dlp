@@ -1,0 +1,137 @@
+# M4 tiered detection benchmark
+
+Ran the native Rust host on Linux with CPU inference. The baseline is
+`4d92616` with the original thresholds and anchors. The M4 run uses the same
+269 prompts and the shipped Tier 0 patterns. Tier 3 was disabled for every
+run. The tune split was used for all choices. Holdout was scored after the
+settings were fixed.
+
+## Runtime and models
+
+- Linux 6.12.115+, Intel(R) Xeon(R) Processor as reported by
+  `/proc/cpuinfo`, `nproc=8`, 15 GiB RAM, Rust 1.100.1, release builds.
+  GLiNER and MiniLM both use at most four ONNX Runtime intra-op threads.
+- Before used [GLiNER small v2.1 INT8](https://huggingface.co/onnx-community/gliner_small-v2.1/tree/8142fb00740ccea973e64b1272949ff48653df5e)
+  (183 MB). This export's `model_int8.onnx` and `model_quantized.onnx` have
+  identical hashes. The baseline regex run disables the legacy LLM.
+- After used [GLiNER Multi PII v1 INT8](https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629)
+  with a 349 MB ONNX graph and a 16 MB tokenizer. The model's published
+  license is Apache-2.0. [Model card](https://huggingface.co/urchade/gliner_multi_pii-v1/raw/main/README.md)
+- Tier 2 used [Qdrant AllMiniLML6V2](https://huggingface.co/Qdrant/all-MiniLM-L6-v2-onnx/tree/d13954661f83248295ba75c1ed411eef3b7b936e)
+  in both builds. The host loaded the pre-populated cache locally.
+
+The [eval methodology](../eval/README.md) defines the exact normalized span
+match, the personal data aggregate, and both clean denominators. Each cell
+below comes from one native-host pass with an untimed warmup. The latency
+numbers describe warm Linux round trips.
+
+## Tuning choices
+
+- For the mDeBERTa export, `address` performed better than the tested
+  `street address`, `residential address`, `full address`, and `postal address`
+  combinations. The selected label prompts and probability floors are
+  `address` 0.19, `person` 0.27, `date of birth` 0.19, `date` 0.17,
+  `organization` 0.55, `bank account number` 0.42, `medical condition` 0.45,
+  `identity card number` 0.65, and `password` 0.65. The `date` alias requires a
+  nearby preceding birth cue, including Hindi cues. Custom labels and
+  v2.1 exports use a default of 0.50. An explicit configuration threshold
+  applies uniformly.
+- Rank eligible multilingual address spans with a 0.02 bonus per extra word.
+  Merge adjacent address detections across commas and whitespace. Extend a
+  detected address over an adjacent numeric PIN/ZIP, optionally preceded by
+  a short locality. Chunk limits and first-subtoken word masking carry over.
+  The loader reads the export's marker strings and checks the class token
+  ID against the tokenizer. It also accepts the original
+  `model_int8.onnx` filename.
+- MiniLM added two prototype examples each for private accounts and cash
+  flow, confidential business changes, private contract amendments,
+  unauthorized access, and proprietary Rust/JavaScript code. The default
+  cosine threshold moved from 0.62 to 0.40. The source-code lexical filter
+  and default warning action are unchanged.
+
+## Tune and holdout results
+
+Tune has 135 prompts and holdout has 134, with 90 clean prompts across both
+splits. Tier 0 is included in all three engines. Clean FP counts any finding,
+including contextual warnings. A repeat of the M4 tiered tune run recovered
+two additional names (personal P/R 91.7% / 73.3%). Address, checksum, clean FP
+and Tier 2 counts were identical. The table shows the first completed pass.
+
+| Split | Engine | Build | Address recall | Personal P / R | Clean FP | Valid checksum recall | Invalid checksum FP | p50 / p95 ms |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| tune | regex | before | 0.0% (0/22) | 100.0% / 40.0% | 0.0% (0/46) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.3 |
+| tune | regex | after | 0.0% (0/22) | 100.0% / 40.0% | 0.0% (0/46) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.3 |
+| tune | ner | before | 4.5% (1/22) | 51.2% / 58.7% | 8.7% (4/46) | 100.0% (12/12) | 0.0% (0/12) | 10.6 / 14.6 |
+| tune | ner | after | 45.5% (10/22) | 91.7% / 73.3% | 0.0% (0/46) | 100.0% (12/12) | 0.0% (0/12) | 21.6 / 28.7 |
+| tune | tiered | before | 4.5% (1/22) | 53.0% / 58.7% | 8.7% (4/46) | 100.0% (12/12) | 0.0% (0/12) | 14.7 / 21.1 |
+| tune | tiered | after | 45.5% (10/22) | 91.4% / 70.7% | 0.0% (0/46) | 100.0% (12/12) | 0.0% (0/12) | 24.1 / 32.9 |
+| holdout | regex | before | 0.0% (0/19) | 96.9% / 39.7% | 0.0% (0/44) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.3 |
+| holdout | regex | after | 0.0% (0/19) | 96.9% / 39.7% | 0.0% (0/44) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.2 |
+| holdout | ner | before | 0.0% (0/19) | 55.0% / 56.4% | 9.1% (4/44) | 100.0% (12/12) | 0.0% (0/12) | 10.4 / 13.8 |
+| holdout | ner | after | 73.7% (14/19) | 88.4% / 78.2% | 0.0% (0/44) | 100.0% (12/12) | 0.0% (0/12) | 21.4 / 27.4 |
+| holdout | tiered | before | 0.0% (0/19) | 55.0% / 56.4% | 9.1% (4/44) | 100.0% (12/12) | 0.0% (0/12) | 13.0 / 19.4 |
+| holdout | tiered | after | 73.7% (14/19) | 88.4% / 78.2% | 2.3% (1/44) | 100.0% (12/12) | 0.0% (0/12) | 23.9 / 31.8 |
+
+### Tier 2 category results
+
+| Category | Tune before P / R | Tune after P / R | Holdout before P / R | Holdout after P / R |
+|---|---:|---:|---:|---:|
+| CorporateStrategy | — / 0.0% | 100.0% / 100.0% | — / 0.0% | 66.7% / 40.0% |
+| FinancialData | 100.0% / 28.6% | 87.5% / 100.0% | — / 0.0% | 80.0% / 100.0% |
+| LegalAndContractual | 100.0% / 20.0% | 100.0% / 100.0% | 100.0% / 20.0% | 100.0% / 80.0% |
+| SecurityAndVulnerability | — / 0.0% | 100.0% / 100.0% | 100.0% / 33.3% | 100.0% / 66.7% |
+| SourceCode | 100.0% / 20.0% | 100.0% / 80.0% | 100.0% / 20.0% | 100.0% / 60.0% |
+| **Overall** | 100.0% / 15.4% | 96.2% / 96.2% | 100.0% / 16.0% | 89.5% / 68.0% |
+| **Context-clean FP** | 0.0% (0/110) | 0.9% (1/110) | 0.0% (0/109) | 0.9% (1/109) |
+
+### INT8 model comparison on tune
+
+All rows use the NER engine with Tier 0 enabled. The first three rows use the
+original code and a uniform 0.50 threshold. The original small model is the
+before build for the full benchmark.
+
+| Export | Address recall | PersonName recall | DateOfBirth recall | Personal P / R | Clean FP |
+|---|---:|---:|---:|---:|---:|
+| Small v2.1 | 4.5% (1/22) | 92.3% (12/13) | 14.3% (1/7) | 51.2% / 58.7% | 8.7% (4/46) |
+| Medium v2.1 | 0.0% (0/22) | 0.0% (0/13) | 0.0% (0/7) | 100.0% / 40.0% | 0.0% (0/46) |
+| Multi PII v1, original settings | 4.5% (1/22) | 7.7% (1/13) | 0.0% (0/7) | 100.0% / 42.7% | 2.2% (1/46) |
+| Multi PII v1, M4 settings | 45.5% (10/22) | 76.9% (10/13) | 57.1% (4/7) | 91.7% / 73.3% | 0.0% (0/46) |
+
+The [medium v2.1 export](https://huggingface.co/onnx-community/gliner_medium-v2.1/tree/959437589dc623d4c0a93f6e2828213567929cde)
+is 255 MB. The M4 comparison on the expanded tune split is separate from the
+historical M2 run, which found 19/19 names and 1/9 addresses with the small model.
+
+## Gates
+
+| Gate | Tiered tune | Tiered holdout |
+|---|---:|---:|
+| Address recall ≥85% | 45.5% (missed) | 73.7% (missed) |
+| PersonName recall ≥85% (M2) | 69.2% (missed) | 75.0% (missed) |
+| Personal recall ≥90% | 70.7% (missed) | 78.2% (missed) |
+| Personal precision ≥92% | 91.4% (missed) | 88.4% (missed) |
+| Clean-prompt FP ≤5% | 0.0% (met) | 2.3% (met) |
+| Tier 2 recall ≥70% (M3) | 96.2% (met) | 68.0% (missed) |
+| Tier 2 clean FP ≤5% (M3) | 0.9% (met) | 0.9% (met) |
+
+M4's resident RAM ≤800 MB, cold start ≤2 s and p95 ≤300 ms gates still need a
+real 8 GB, four-core Windows PC. The plan's five-point F1 comparison also
+remains open because there is no `gemma3:4b` run on the expanded corpus.
+
+## Reproduction
+
+Build the original and M4 hosts in release mode. Prepare a local encoder
+directory for each GLiNER export and set `HF_HOME` to the directory containing
+the prepopulated MiniLM cache. Run from the repo root with the desired host
+executable and model path.
+
+```sh
+AIDLP_NER_MODEL_DIR=/tmp/aidlp-m4-models/gliner_multi_pii-v1 \
+HF_HOME=/tmp/aidlp-m4-models \
+python3 eval/run_eval.py --engine tiered --split holdout --json
+```
+
+Repeat with `--engine ner` and `--engine regex`, and with `--split tune`.
+Pass `--exe` and point `AIDLP_NER_MODEL_DIR` at the small v2.1 export for the
+baseline. Use `--baseline-regex` for its regex run. The ignored
+`ner::tests::real_gliner_model` test passed with
+`AIDLP_NER_MODEL_DIR` pointing to Multi PII v1 INT8.
