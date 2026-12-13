@@ -25,7 +25,7 @@ match, the personal data aggregate, and both clean denominators. Each cell
 below comes from one native-host pass with an untimed warmup. The latency
 numbers describe warm Linux round trips.
 
-## Tuning choices
+## Original M4 tuning choices
 
 - For the mDeBERTa export, `address` performed better than the tested
   `street address`, `residential address`, `full address`, and `postal address`
@@ -41,8 +41,7 @@ numbers describe warm Linux round trips.
   detected address over an adjacent numeric PIN/ZIP, optionally preceded by
   a short locality. Chunk limits and first-subtoken word masking carry over.
   The loader reads the export's marker strings and checks the class token
-  ID against the tokenizer. It also accepts the original
-  `model_int8.onnx` filename.
+  ID against the tokenizer.
 - MiniLM added two prototype examples each for private accounts and cash
   flow, confidential business changes, private contract amendments,
   unauthorized access, and proprietary Rust/JavaScript code. The default
@@ -119,30 +118,29 @@ remains open because there is no `gemma3:4b` run on the expanded corpus.
 
 ## Reproduction
 
-Build the original and M4 hosts in release mode. Prepare a local encoder
-directory for each GLiNER export. On x86 CPUs without VNNI, use
-`onnx/model_uint8.onnx` (349 MB, U8U8) from Multi PII v1; `model_int8.onnx`
-(U8S8) is only accurate on VNNI CPUs (see the note below). Set `FASTEMBED_CACHE_DIR` to the prepopulated
+Build the host in release mode. Use `onnx/model_uint8.onnx` (349 MB, U8U8)
+from Multi PII v1 on all x86 CPUs. Place it at the top level of the model
+directory alongside `tokenizer.json` and `gliner_config.json`. Set
+`FASTEMBED_CACHE_DIR` to the prepopulated
 [MiniLM cache root](../eval/README.md#local-minilm-cache). Run from the repo
 root with the desired host executable and model path.
 
 ```sh
 AIDLP_NER_MODEL_DIR=/tmp/aidlp-m4-models/gliner_multi_pii-v1 \
 FASTEMBED_CACHE_DIR=/tmp/aidlp-m4-models \
-python3 eval/run_eval.py --engine tiered --split holdout --json
+python3 eval/run_eval.py --engine tiered --split tune --json
 ```
 
 ```powershell
 $env:AIDLP_NER_MODEL_DIR = 'C:\models\gliner_multi_pii-v1'
 $env:FASTEMBED_CACHE_DIR = 'C:\models\minilm-cache'
-python eval/run_eval.py --engine tiered --split holdout --json
+python eval/run_eval.py --engine tiered --split tune --json
 ```
 
-Repeat with `--engine ner` and `--engine regex`, and with `--split tune`.
-Pass `--exe` and point `AIDLP_NER_MODEL_DIR` at the small v2.1 export for the
-baseline. Use `--baseline-regex` for its regex run. The ignored
-`ner::tests::real_gliner_model` test passed with
-`AIDLP_NER_MODEL_DIR` pointing to Multi PII v1 INT8.
+Repeat with `--engine ner` and `--engine regex`. To reproduce the historical
+M4 INT8 results, use the corresponding host revision and model file on a
+VNNI CPU. Pass `--exe` and point `AIDLP_NER_MODEL_DIR` at the small v2.1
+export for the original baseline. Use `--baseline-regex` for its regex run.
 
 ### Windows / non-VNNI note
 
@@ -150,7 +148,7 @@ The Linux Multi PII v1 numbers were measured with `model_int8.onnx` on an
 AVX512-VNNI Xeon. On an AMD Ryzen 5 5600H (AVX2, no VNNI) the same INT8 file
 returned no entities in `real_gliner_model` and flagged 70.5% of clean holdout
 prompts, because ONNX Runtime's non-VNNI U8S8 kernels saturate. The loader
-therefore prefers `model_uint8.onnx` on such CPUs.
+now prefers `model_uint8.onnx` on every CPU.
 
 Linux re-run of the holdout split (same Xeon, release build, 2026-12-13):
 
@@ -177,3 +175,52 @@ recall for portability. ### Windows verification (`DESKTOP-2OH8J5E`, 2026-12-13)
 - Indian ID checksums on Windows holdout: **100% valid recall (12/12)**, **0% invalid FPs (0/12)** across all three engines.
 - `model_statuses: {ok: 134}` and `context_statuses: {ok: 134}` confirmed end-to-end on Windows.
 - Note: PeakWorkingSet64 RAM was not captured in this pass due to a filename typo in the temporary RAM probe script; the host completed all 134 holdout prompts inside its 500 MB cap on 7.89 GiB RAM with no errors.
+## uint8 re-tune (follow-up)
+
+The thresholds below apply to Multi PII v1 `model_uint8.onnx` (U8U8).
+The sweep reused cached logits from the 135 tune prompts. The `date` alias
+still requires a nearby birth cue. A validated regex finding now survives
+when a wider model span has the same policy action. The spans still merge
+for redaction.
+
+| GLiNER label | Old threshold | New threshold |
+|---|---:|---:|
+| `address` | 0.19 | 0.18 |
+| `person` | 0.27 | 0.21 |
+| `date of birth` | 0.19 | 0.19 |
+| `date` | 0.17 | 0.09 |
+| `organization` | 0.55 | 0.55 |
+| `bank account number` | 0.42 | 0.42 |
+| `medical condition` | 0.45 | 0.45 |
+| `identity card number` | 0.65 | 0.65 |
+| `password` | 0.65 | 0.65 |
+
+Linux release results on the tune split with the frozen settings. Latencies
+are warm round trips. The NER row uses the first of three repeat runs, which
+all agreed on the accuracy metrics. The first NER run flagged 3 of 46 clean
+prompts (6.5%) and measured 66.7% address precision and 83.8% personal
+precision, with the same recall and checksum results.
+
+| Engine | Address P / R | Personal P / R | Clean FP | Valid checksum recall | Invalid checksum FP | p50 / p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| tiered | 70.6% / 54.5% (12/22) | 88.6% / 82.7% | 4.3% (2/46) | 100.0% (12/12) | 0.0% (0/12) | 24.9 / 32.8 |
+| ner | 70.6% / 54.5% (12/22) | 88.6% / 82.7% | 4.3% (2/46) | 100.0% (12/12) | 0.0% (0/12) | 21.7 / 27.7 |
+| regex | — / 0.0% (0/22) | 100.0% / 40.0% | 0.0% (0/46) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.3 |
+
+Linux release results on the holdout split (134 prompts, 44 clean), run once
+after the settings were frozen. Same host, `model_uint8.onnx` and MiniLM cache.
+
+| Engine | Address P / R | Personal P / R | Clean FP | Valid checksum recall | Invalid checksum FP | p50 / p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| tiered | 73.3% / 57.9% (11/19) | 86.1% / 79.5% | 2.3% (1/44) | 100.0% (12/12) | 0.0% (0/12) | 29.0 / 40.3 |
+| ner | 73.3% / 57.9% (11/19) | 86.1% / 79.5% | 0.0% (0/44) | 100.0% (12/12) | 0.0% (0/12) | 21.7 / 29.6 |
+| regex | — / 0.0% (0/19) | 96.9% / 39.7% | 0.0% (0/44) | 100.0% (12/12) | 0.0% (0/12) | 0.2 / 0.3 |
+
+Tiered Tier 2 holdout: 89.5% P / 68.0% R, context-clean FP 0.9% (1/109).
+Holdout PersonName 82.4% P / 87.5% R and DateOfBirth 75.0% P / 85.7% R.
+Before the re-tune, uint8 holdout address recall was 57.9% (Linux `ner`) and
+47.4% (Windows `tiered`), so the re-tune lifted personal recall but did not
+improve address recall on holdout. The address >=85% and personal recall >=90%
+gates are still missed.
+
+Windows verification of the re-tuned uint8 thresholds is pending.

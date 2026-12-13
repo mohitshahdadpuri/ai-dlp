@@ -56,10 +56,10 @@ impl Profile {
             return threshold;
         }
         match (self, label) {
-            (Self::MultilingualPii, ("address", "Address")) => 0.19,
-            (Self::MultilingualPii, ("person", "PersonName")) => 0.27,
+            (Self::MultilingualPii, ("address", "Address")) => 0.18,
+            (Self::MultilingualPii, ("person", "PersonName")) => 0.21,
             (Self::MultilingualPii, ("date of birth", "DateOfBirth")) => 0.19,
-            (Self::MultilingualPii, ("date", "DateOfBirth")) => 0.17,
+            (Self::MultilingualPii, ("date", "DateOfBirth")) => 0.09,
             (Self::MultilingualPii, ("organization", "Organization")) => 0.55,
             (Self::MultilingualPii, ("bank account number", "BankAccount")) => 0.42,
             (Self::MultilingualPii, ("medical condition", "MedicalInfo")) => 0.45,
@@ -366,19 +366,8 @@ struct Model {
     logits_name: String,
 }
 
-fn model_path(dir: &Path) -> std::path::PathBuf {
-    model_path_for(dir, x86_without_vnni())
-}
-
-/// INT8 (U8S8) exports are tuned and accurate on VNNI CPUs, but ONNX Runtime's
-/// AVX2 U8S8 kernels saturate without VNNI, so prefer the U8U8 export there.
-fn model_path_for(dir: &Path, without_vnni: bool) -> std::path::PathBuf {
-    let order: [&str; 3] = if without_vnni {
-        ["model_uint8.onnx", "model_quantized.onnx", "model_int8.onnx"]
-    } else {
-        ["model_quantized.onnx", "model_int8.onnx", "model_uint8.onnx"]
-    };
-    order
+fn model_path_for(dir: &Path) -> std::path::PathBuf {
+    ["model_uint8.onnx", "model_quantized.onnx", "model_int8.onnx"]
         .into_iter()
         .map(|name| dir.join(name))
         .find(|path| path.is_file())
@@ -399,7 +388,7 @@ fn x86_without_vnni() -> bool {
 
 impl Model {
     fn load(dir: &Path) -> Result<Self> {
-        let onnx = model_path(dir);
+        let onnx = model_path_for(dir);
         ensure!(
             onnx.is_file(),
             "missing model_uint8.onnx, model_quantized.onnx, model_int8.onnx or model.onnx"
@@ -806,7 +795,7 @@ mod tests {
         );
         assert_eq!(config.class_token_index, Some(250103));
         let address = ("address", "Address");
-        assert_eq!(config.profile.threshold(address, None), 0.19);
+        assert_eq!(config.profile.threshold(address, None), 0.18);
         assert_eq!(config.profile.threshold(address, Some(0.8)), 0.8);
         assert_eq!(Profile::V21.threshold(address, None), 0.5);
         assert!(ModelConfig::from_json(json!({"ent_token":"[ENT]", "sep_token":"[ENT]"})).is_err());
@@ -871,16 +860,15 @@ mod tests {
         let quantized = fixture.join("model_quantized.onnx");
         let int8 = fixture.join("model_int8.onnx");
         let uint8 = fixture.join("model_uint8.onnx");
-        assert_eq!(model_path(&fixture), fixture.join("model.onnx"));
-        std::fs::write(&uint8, "").unwrap();
-        assert_eq!(model_path_for(&fixture, false), uint8);
-        assert_eq!(model_path_for(&fixture, true), uint8);
+        let full = fixture.join("model.onnx");
+        std::fs::write(&full, "").unwrap();
+        assert_eq!(model_path_for(&fixture), full);
         std::fs::write(&int8, "").unwrap();
-        assert_eq!(model_path_for(&fixture, false), int8);
-        assert_eq!(model_path_for(&fixture, true), uint8);
+        assert_eq!(model_path_for(&fixture), int8);
         std::fs::write(&quantized, "").unwrap();
-        assert_eq!(model_path_for(&fixture, false), quantized);
-        assert_eq!(model_path_for(&fixture, true), uint8);
+        assert_eq!(model_path_for(&fixture), quantized);
+        std::fs::write(&uint8, "").unwrap();
+        assert_eq!(model_path_for(&fixture), uint8);
         std::fs::remove_dir_all(&fixture).unwrap();
         assert_eq!(ModelConfig::from_json(json!({})).unwrap().max_width, 12);
         assert_eq!(

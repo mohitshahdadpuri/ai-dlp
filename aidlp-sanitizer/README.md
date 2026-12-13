@@ -455,20 +455,17 @@ Set it to `"regex"` to run Tier 0 alone. Existing installs default to `"llm"`.
 `AIDLP_DETECTOR_ENGINE` overrides the configured engine.
 
 Use the [GLiNER Multi PII v1 export](https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629)
-(Apache-2.0). Put `tokenizer.json`, `gliner_config.json` and one or both of
-`onnx/model_int8.onnx` (349 MB, U8S8) and `onnx/model_uint8.onnx` (349 MB,
-U8U8) in `models/gliner` beside the executable, all at the top level of that
-directory. The serialized tokenizer contains the SentencePiece data needed by
-the Rust host.
+(Apache-2.0). Ship `onnx/model_uint8.onnx` (349 MB, U8U8) as the single model
+file for all x86 CPUs. Place it directly in `models/gliner` beside the
+executable, alongside `tokenizer.json` and `gliner_config.json`. The
+serialized tokenizer contains the SentencePiece data needed by the Rust host.
 
-The INT8 (U8S8) file is the tuned default, but ONNX Runtime's AVX2 U8S8
-kernels saturate on x86 CPUs without VNNI (for example AMD Zen 2/3 and older
-Intel), which makes this model's output unusable there. On those CPUs the
-loader prefers `model_uint8.onnx`, then `model_quantized.onnx`,
-`model_int8.onnx`, then `model.onnx`, and logs a warning if it has to use an
-INT8 file. On VNNI CPUs it prefers `model_quantized.onnx`, `model_int8.onnx`,
-`model_uint8.onnx`, then `model.onnx`. Ship `model_uint8.onnx` (or both files)
-for machines whose CPU is unknown.
+The multilingual thresholds are tuned for `model_uint8.onnx`, which the
+loader always tries first. The loader also accepts `model_quantized.onnx`,
+`model_int8.onnx`, then `model.onnx` as fallbacks. The Multi PII v1
+`model_quantized.onnx` and `model_int8.onnx` files (U8S8) use the uint8
+thresholds and require VNNI for accurate inference. The host warns when it
+selects one of these files on an x86 CPU without VNNI.
 
 Set `detector.ner.modelDir` for a different path, or set
 `AIDLP_NER_MODEL_DIR` to override it. Relative paths resolve from the
@@ -479,8 +476,8 @@ profile. `detector.ner.maxChars` defaults to 4000 per chunk. An unavailable
 model is logged and the host continues with deterministic detection.
 
 For Windows packages, provide the same files in the crate's `models/gliner`
-directory and pass `-IncludeNerModels` to either `install/build-msi.ps1` or
-`install/build-portable.ps1`.
+directory and pass `-IncludeNerModels` to `install/build-msi.ps1`,
+`install/build-portable.ps1`, or `install/build-installer.ps1`.
 
 ### Tiered contextual detection
 

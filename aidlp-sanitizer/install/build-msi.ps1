@@ -20,7 +20,8 @@
     .\build-msi.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
     # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0).
     # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
-    # Default to onnx/model_uint8.onnx (349 MB, U8U8), with tokenizer.json and gliner_config.json in models\gliner.
+    # Ship onnx/model_uint8.onnx (349 MB, U8U8) for all x86 CPUs.
+    # Place it directly in models\gliner with tokenizer.json and gliner_config.json.
     # model_int8.onnx and model_quantized.onnx are accepted but require VNNI for accuracy. model.onnx is also accepted.
 #>
 [CmdletBinding()]
@@ -141,18 +142,20 @@ if ($IncludeOcrModels) {
 $nerPayload = @()
 if ($IncludeNerModels) {
     $nerDir = Join-Path $crateRoot 'models\gliner'
-    $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_uint8.onnx') -PathType Leaf) -or
-        (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
-        (Test-Path -LiteralPath (Join-Path $nerDir 'model_int8.onnx') -PathType Leaf) -or
-        (Test-Path -LiteralPath (Join-Path $nerDir 'model.onnx') -PathType Leaf)
-    if ($hasOnnx -and
+    $nerModelNames = 'model_uint8.onnx', 'model_quantized.onnx', 'model_int8.onnx', 'model.onnx'
+    $nerModel = $nerModelNames | Where-Object {
+        Test-Path -LiteralPath (Join-Path $nerDir $_) -PathType Leaf
+    } | Select-Object -First 1
+    if ($nerModel -and
         (Test-Path -LiteralPath (Join-Path $nerDir 'tokenizer.json') -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $nerDir 'gliner_config.json') -PathType Leaf)) {
-        $nerPayload = @(Get-ChildItem -LiteralPath $nerDir -File | Sort-Object Name)
+        $nerPayload = @(Get-ChildItem -LiteralPath $nerDir -File |
+            Where-Object { $_.Name -notin $nerModelNames -or $_.Name -eq $nerModel } |
+            Sort-Object Name)
     }
     else {
         Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
-        Write-Warning "See the recommended U8U8 export at https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
+        Write-Warning "Download onnx/model_uint8.onnx (U8U8), tokenizer.json and gliner_config.json from https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
     }
 }
 
