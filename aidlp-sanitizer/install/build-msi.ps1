@@ -17,6 +17,9 @@
     .\build-msi.ps1 -Version 0.2.0
     .\build-msi.ps1 -SkipBuild            # binary is already current
     .\build-msi.ps1 -IncludeOcrModels     # +21 MB, only for the OCR subcommands
+    .\build-msi.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
+    # models\gliner must contain model_quantized.onnx (preferred) or model.onnx,
+    # plus tokenizer.json and gliner_config.json from the same GLiNER export.
 #>
 [CmdletBinding()]
 param(
@@ -28,6 +31,7 @@ param(
     # office files - so the ONNX models are 21 MB of dead weight for the
     # extension's use case. Pass this if the CLI subcommands matter too.
     [switch]$IncludeOcrModels,
+    [switch]$IncludeNerModels,
 
     [string]$ExeName = 'AIDLPAssist.exe',
     [string]$Triple = 'x86_64-pc-windows-msvc'
@@ -125,6 +129,21 @@ if ($IncludeOcrModels) {
     }
 }
 
+$nerPayload = @()
+if ($IncludeNerModels) {
+    $nerDir = Join-Path $crateRoot 'models\gliner'
+    $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $nerDir 'model.onnx') -PathType Leaf)
+    if ($hasOnnx -and
+        (Test-Path -LiteralPath (Join-Path $nerDir 'tokenizer.json') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $nerDir 'gliner_config.json') -PathType Leaf)) {
+        $nerPayload = @(Get-ChildItem -LiteralPath $nerDir -File | Sort-Object Name)
+    }
+    else {
+        Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
+    }
+}
+
 $payloadWxs = Join-Path $objDir 'payload.wxs'
 $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
@@ -133,14 +152,15 @@ $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine('    <ComponentGroup Id="PayloadFiles" Directory="INSTALLFOLDER">')
 
 $i = 0
-foreach ($f in $payload) {
+foreach ($f in ($payload + $nerPayload)) {
     $i++
+    $directory = if ($nerPayload -contains $f) { 'GlinerModelsDir' } else { 'INSTALLFOLDER' }
     # Deterministic ids so a rebuild does not churn the component table, and
     # safe ones: WiX ids may not contain dots or dashes.
     $id = 'Payload' + $i + '_' + ($f.Name -replace '[^A-Za-z0-9_]', '_')
     if ($id.Length -gt 70) { $id = $id.Substring(0, 70) }
     $src = [System.Security.SecurityElement]::Escape($f.FullName)
-    [void]$sb.AppendLine("      <Component Id=`"$id`" Guid=`"*`">")
+    [void]$sb.AppendLine("      <Component Id=`"$id`" Guid=`"*`" Directory=`"$directory`">")
     [void]$sb.AppendLine("        <File Id=`"File_$id`" Source=`"$src`" KeyPath=`"yes`" />")
     [void]$sb.AppendLine('      </Component>')
 }
@@ -150,12 +170,12 @@ foreach ($f in $payload) {
 [void]$sb.AppendLine('</Wix>')
 [System.IO.File]::WriteAllText($payloadWxs, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 
-if ($payload.Count -eq 0) {
+if (($payload.Count + $nerPayload.Count) -eq 0) {
     Write-Host 'Payload: nothing beside the exe - the static link held.'
 }
 else {
-    Write-Host "Payload: $($payload.Count) extra file(s)"
-    foreach ($f in $payload) { Write-Host "         $($f.Name)" }
+    Write-Host "Payload: $($payload.Count + $nerPayload.Count) extra file(s)"
+    foreach ($f in ($payload + $nerPayload)) { Write-Host "         $($f.Name)" }
 }
 
 # ---------------------------------------------------------------------------

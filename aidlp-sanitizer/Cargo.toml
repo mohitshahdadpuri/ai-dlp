@@ -65,6 +65,7 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 fastembed = "5"
 # Pin ort explicitly so both crates agree on the exact version
 ort       = "=2.0.0-rc.12"
+tokenizers = { version = "0.22.2", default-features = false }
 lopdf = "0.45.0"
 
 

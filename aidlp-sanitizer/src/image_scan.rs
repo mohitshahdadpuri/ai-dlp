@@ -184,7 +184,9 @@ pub fn sanitize(
     if !detectors.skipped.is_empty() {
         bail!("image policy detectors are incomplete");
     }
-    let llm = crate::entity_detector().detect_patient(&text);
+    let policy_index = crate::text_scan::PolicyIndex::from_json(policies);
+    let detection = crate::entity_detector().scan_patient(&text, &policy_index);
+    let llm = detection.entities;
     if !matches!(llm.status.as_str(), "ok" | "disabled") {
         bail!(
             "required image LLM scan did not complete ({}{})",
@@ -192,7 +194,6 @@ pub fn sanitize(
             llm.error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()
         );
     }
-    let policy_index = crate::text_scan::PolicyIndex::from_json(policies);
     let scan = crate::text_scan::scan_with_llm(
         &text,
         &detectors,
@@ -200,7 +201,11 @@ pub fn sanitize(
         crate::host_hash_salt(),
         &llm,
     );
-    let matches = scan.json["matches"]
+    let mut scan = scan.json;
+    if let Some(report) = detection.context {
+        report.add_to_reply(&mut scan, &crate::detector_config().context, &policy_index);
+    }
+    let matches = scan["matches"]
         .as_array()
         .context("missing policy matches")?;
     let mut masked = std::collections::HashSet::new();
@@ -236,7 +241,15 @@ pub fn sanitize(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("image");
-    let warning_count = scan.json["warnings"].as_array().map_or(0, |v| v.len());
+    let warning_count = scan["warnings"].as_array().map_or(0, |v| v.len());
+    let mut metadata = json!({
+        "imageProtection": true, "scanComplete": true, "outputName": format!("{stem}-sanitized.png"),
+        "mimeType": "image/png", "warningCount": warning_count,
+        "engine": crate::detector_config().engine.as_str(),
+    });
+    if let Some(context) = scan.get_mut("context") {
+        metadata["context"] = context.take();
+    }
     Ok((
         crate::SanitizeOutcome {
             supported: true,
@@ -252,7 +265,7 @@ pub fn sanitize(
             // sees an image's findings like any other file's. An image has no
             // document category: the classifier reads document text.
             matched_detectors: {
-                let mut names: Vec<String> = scan.json["matches"]
+                let mut names: Vec<String> = scan["matches"]
                     .as_array()
                     .map_or_else(Vec::new, |m| {
                         m.iter().filter_map(|x| x["pattern"].as_str().map(str::to_string)).collect()
@@ -264,9 +277,7 @@ pub fn sanitize(
             document_category: None,
             document_confidence: None,
         },
-        Some(
-            json!({"imageProtection":true,"scanComplete":true,"outputName":format!("{stem}-sanitized.png"),"mimeType":"image/png","warningCount":warning_count}),
-        ),
+        Some(metadata),
     ))
 }
 
