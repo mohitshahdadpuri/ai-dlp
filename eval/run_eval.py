@@ -90,6 +90,8 @@ def evaluate(endpoint, model, prompt, schema, dataset, show_errors=False):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--engine", choices=("tiered", "ner", "llm"), default="llm",
+                        help="model-only evaluation on Ollama; other engines require the host")
     parser.add_argument("--endpoint", default="http://127.0.0.1:11434/api/chat")
     parser.add_argument("--models", nargs="+", default=["gemma3:1b", "gemma3:4b"])
     parser.add_argument("--prompt", default="prompts/pii-extract.txt")
@@ -98,6 +100,9 @@ def main():
     parser.add_argument("--show-errors", action="store_true",
                         help="print each wrong row (extra and missed entities) to stderr")
     args = parser.parse_args()
+    if args.engine != "llm":
+        parser.error(f"--engine {args.engine} requires the native host. Run "
+                     f"python3 aidlp-sanitizer/tools/eval_host.py --engine {args.engine}")
 
     prompt = Path(args.prompt).read_text(encoding="utf-8")
     schema = json.loads(Path(args.schema).read_text(encoding="utf-8"))

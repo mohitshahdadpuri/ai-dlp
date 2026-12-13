@@ -42,7 +42,7 @@ All values are test values or made up.
 | Email | `priya.sharma@example.com` | pol-contact | redact |
 | Mobile | `98765-43210` | pol-contact | redact |
 | Visa card | `4111 1111 1111 1111` | pol-payment-card | **block** |
-| Aadhaar | `2345 6789 0123` | pol-national-id | **block** |
+| Aadhaar | `2345 6789 0124` | pol-national-id | **block** |
 | IBAN | `GB82WEST12345698765432` | pol-bank-account | **block** |
 | IFSC | `HDFC0001234` | pol-bank-routing | warn |
 | IPv4 | `10.20.30.40` | pol-infra | warn |
@@ -92,8 +92,8 @@ The floating dock (shield logo plus grip) appears near the bottom-right corner.
 | PRM-03 | Type `my PAN is ABCPE1234F please check` and press **Enter straight away** | Not sent. The PAN disappears; pill `Not sent — … Press Enter to send the cleaned prompt.`; shield ring turns red |
 | PRM-04 | Continue PRM-03 → press Enter again | The cleaned prompt `my PAN is  please check` sends |
 | PRM-05 | Type `mail priya.sharma@example.com or call 98765-43210` → Enter → Enter | First Enter removes both values and holds; second Enter sends the cleaned text |
-| PRM-06 | Type `card 4111 1111 1111 1111 exp 12/29` → Enter | Not sent: `Not sent — 1× CreditCard, 1× Visa, 1× Aadhar blocked…`. Documented: the text is left as typed and stays blocked until you delete the number. **Currently** the number is sometimes removed from the box for you, and the second Enter sends `card  exp 12/29` (K-9). The card number must never reach the chat |
-| PRM-07 | Repeat PRM-06 with `aadhaar 2345 6789 0123` and with `wire to GB82WEST12345698765432` | Both blocked the same way (pol-national-id, pol-bank-account) |
+| PRM-06 | Type `card 4111 1111 1111 1111 exp 12/29` → Enter | Not sent: `Not sent — 1× CreditCard blocked…`. Documented: the text is left as typed and stays blocked until you delete the number. **Currently** the number is sometimes removed from the box for you, and the second Enter sends `card  exp 12/29` (K-9). The card number must never reach the chat |
+| PRM-07 | Repeat PRM-06 with `aadhaar 2345 6789 0124` and with `wire to GB82WEST12345698765432` | Both blocked the same way (pol-national-id, pol-bank-account) |
 | PRM-08 | Type `server 10.20.30.40 is down` → Enter | **Sends unchanged**; pill `Sent — 1× IPv4` (warn) |
 | PRM-09 | Type `branch code HDFC0001234` → Enter | Sends unchanged with a warn pill (IFSC) |
 | PRM-10 | Type `PAN ABCPE1234F from host 10.20.30.40` → Enter → Enter | PAN removed and send held; the IP stays; second Enter sends `PAN  from host 10.20.30.40` |
@@ -270,7 +270,7 @@ registered on this machine. Set it up from `SETUP.md` §7 before testing it.)
 | K-2 | The extension's server-path cap `MAX_FILE_BYTES` is 1000 MB, but the server accepts 20 MB, so files from 20 MB to 1000 MB are uploaded only to be refused. The README still says 10 MB | `ai-dlp-capture/content.js:50` |
 | K-3 | `npm test` fails: `capture-test.js` has 2 failures expecting the old 10 MB cap; `api-base-test.js` has 2 expecting the old default server URL; `replace-action-test.js` crashes because it looks for `../server` (now `ai-dlp-server`). All three predate this branch's changes | `ai-dlp-capture/test/` |
 | K-4 | The README says the popup gains an admin-token field when the server needs one; this branch's popup has none (the worker only reads `aidlp_admin_token` from storage) | `ai-dlp-capture/popup.html` / `popup.js` |
-| K-5 | The deployed host `patterns.json` (stricter Aadhaar rule, first digit 2–9) differs from this branch's `aidlp-sanitizer/patterns.json` (any 12 digits). The test values work with both | `aidlp-sanitizer/target/release/patterns.json` |
+| K-5 | The Aadhaar test value starts with a digit in 2–9 and passes the Verhoeff checksum. Use the shipped patterns file to exercise checksum validation | `aidlp-sanitizer/target/release/patterns.json` |
 | K-6 | `SETUP-CLAMAV.md`, referenced by the server's startup message and the README, does not exist | `ai-dlp-server/` |
 | K-7 | clamd and the server run only while their console windows are open; nothing starts them after a reboot | local setup |
 | K-8 | **Fixed.** ~~Clicking Send with a redactable value sends the cleaned prompt straight away~~, with no second press to review it (Enter correctly holds). One press fires pointerdown, mousedown and click; the gate drops the extras only while a scan is still running. The local host answers in milliseconds, so the gate has finished before `click` arrives, and `click` opens a new gate on the cleaned text and sends it. No value leaked; the review step was skipped. Fixed by gating once per physical press (`pressGatedAt` in `onSendPointer`); covered by `capture-test.js` "late click" cases and browser run PRM-12b | `ai-dlp-capture/content.js` `onSendPointer` / `gateSubmit` (~line 424) |

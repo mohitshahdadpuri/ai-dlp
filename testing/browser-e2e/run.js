@@ -82,7 +82,7 @@ const OLLAMA_KEEP_ALIVE = opt('--keep-alive', '30m');
 const PORT = Number(process.env.AIDLP_E2E_PORT || 8443);
 const HARNESS_URL = `https://${HARNESS_HOST}:${PORT}/`;
 const SECRETS = ['ABCPE1234F', 'priya.sharma@example.com', '98765-43210', '4111 1111 1111 1111',
-  '2345 6789 0123', 'GB82WEST12345698765432', 'prd-pay-db01.corp.acme.local', 'VivaLaVida#2026!',
+  '2345 6789 0124', 'GB82WEST12345698765432', 'prd-pay-db01.corp.acme.local', 'VivaLaVida#2026!',
   'Ravi Kumar', '14 Marine Drive', 'Project Orion'];
 const TYPE_DELAY = Math.max(0, Number(opt('--type-delay', FAST ? 5 : 35))) || 0;
 const PAUSE = FAST ? 150 : 600;
@@ -748,7 +748,7 @@ async function main() {
     });
 
     for (const [id, text, what, label] of [
-      ['PRM-07a', 'aadhaar 2345 6789 0123', 'Aadhaar', /^Not sent — 1× Aadhar blocked/],
+      ['PRM-07a', 'aadhaar 2345 6789 0124', 'Aadhaar', /^Not sent — 1× Aadhar blocked/],
       ['PRM-07b', 'wire to GB82WEST12345698765432', 'IBAN', /^Not sent — 1× International A\/C blocked/],
     ]) {
       await test(id, `${what} → blocked`, async () => {

@@ -129,7 +129,7 @@ async function serverUpload(file, name) {
         (r) => act(r, 'Mobile').includes('redact')],
       ['TXT-05', 'Visa card -> block (pol-payment-card)', 'card 4111 1111 1111 1111 exp 12/29',
         (r) => (r.matches || []).some((m) => m.action === 'block' && m.policyId === 'pol-payment-card')],
-      ['TXT-06', 'Aadhaar -> block (pol-national-id)', 'aadhaar 2345 6789 0123',
+      ['TXT-06', 'Aadhaar -> block (pol-national-id)', 'aadhaar 2345 6789 0124',
         (r) => act(r, 'Aadhar').includes('block')],
       ['TXT-07', 'IBAN -> block (pol-bank-account)', 'wire to GB82WEST12345698765432',
         (r) => act(r, 'International A/C').includes('block')],
