@@ -13,12 +13,29 @@ python eval/run_eval.py --engine llm --models gemma3:1b gemma3:4b
 
 The evaluator uses `aidlp-sanitizer/tools/eval_host.py` to send native
 `scan_text` requests. That script also accepts the same flags directly.
-Set `AIDLP_NER_MODEL_DIR` for GLiNER and `HF_HOME` for the local MiniLM cache.
+Set `AIDLP_NER_MODEL_DIR` for GLiNER.
 The LLM engine uses the host's Ollama configuration and environment
 (e.g. `AIDLP_LLM_ENDPOINT`). The other engines disable LLM escalation.
 For pre-M4 hosts, `--engine regex --baseline-regex` selects Tier 0 by disabling
 the LLM in the legacy engine. Scoring uses the shipped patterns and replace
 policies to expose returned entity values. Tier 2 still emits category warnings.
+
+## Local MiniLM cache
+
+Set `FASTEMBED_CACHE_DIR` (preferred) or `HF_HOME` to the directory
+containing `models--Qdrant--all-MiniLM-L6-v2-onnx`. The host also checks
+`HF_HOME/hub`. The model directory contains `refs/main` and
+`snapshots/<rev>/` with `model.onnx`, `tokenizer.json`, `config.json`,
+`special_tokens_map.json`, and `tokenizer_config.json`. A complete single
+snapshot also works without `refs/main`.
+
+```sh
+python -c "from huggingface_hub import snapshot_download; snapshot_download('Qdrant/all-MiniLM-L6-v2-onnx', cache_dir=r'<DIR>')"
+```
+
+```powershell
+$env:FASTEMBED_CACHE_DIR = 'C:\models\minilm-cache'
+```
 
 ## Corpus
 

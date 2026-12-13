@@ -83,15 +83,19 @@ cargo build --release          # target\release\AIDLPAssist.exe
 cargo test --release
 ```
 
-On a fresh clone with a recent cargo, the `ort-sys` build script can fail with
-"The system cannot find the path specified" while copying its DLLs. Create the
-folders it copies into, then build again:
+### Building on Windows
+
+With the Cargo build-dir layout, `ort-sys` rc.12's `copy-dylibs` can copy
+DLLs into the profile's `build` directory. From the crate root, create the
+destination directories before running `cargo build --all-targets` or
+`cargo test` in the default profile.
 
 ```powershell
-mkdir target\release\build\deps, target\release\build\examples
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }; 'build\deps', 'build\examples', 'deps', 'examples' | ForEach-Object { New-Item -ItemType Directory -Force -Path (Join-Path $targetDir "debug\$_") | Out-Null }
 ```
 
-The packaging scripts in `install\` do this for you.
+Use `release` in place of `debug` with `--release`. The packaging scripts
+in `install\` create these directories for their builds.
 
 ## Extension IDs are fixed
 
@@ -450,14 +454,21 @@ Set `detector.engine` to `"ner"` to use regex, checksums and local GLiNER.
 Set it to `"regex"` to run Tier 0 alone. Existing installs default to `"llm"`.
 `AIDLP_DETECTOR_ENGINE` overrides the configured engine.
 
-Use the [GLiNER Multi PII v1 INT8 export](https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629).
-The Apache-2.0 model has a 349 MB ONNX file and a 16 MB serialized tokenizer.
-Put `onnx/model_int8.onnx`, `tokenizer.json` and `gliner_config.json` from the
-same export in `models/gliner` beside the executable, with all three files at
-the top level of that directory. The serialized tokenizer contains the
-SentencePiece data needed by the Rust host. The loader also accepts existing
-`model_quantized.onnx` and `model.onnx` exports, in that order of preference
-around `model_int8.onnx`.
+Use the [GLiNER Multi PII v1 export](https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629)
+(Apache-2.0). Put `tokenizer.json`, `gliner_config.json` and one or both of
+`onnx/model_int8.onnx` (349 MB, U8S8) and `onnx/model_uint8.onnx` (349 MB,
+U8U8) in `models/gliner` beside the executable, all at the top level of that
+directory. The serialized tokenizer contains the SentencePiece data needed by
+the Rust host.
+
+The INT8 (U8S8) file is the tuned default, but ONNX Runtime's AVX2 U8S8
+kernels saturate on x86 CPUs without VNNI (for example AMD Zen 2/3 and older
+Intel), which makes this model's output unusable there. On those CPUs the
+loader prefers `model_uint8.onnx`, then `model_quantized.onnx`,
+`model_int8.onnx`, then `model.onnx`, and logs a warning if it has to use an
+INT8 file. On VNNI CPUs it prefers `model_quantized.onnx`, `model_int8.onnx`,
+`model_uint8.onnx`, then `model.onnx`. Ship `model_uint8.onnx` (or both files)
+for machines whose CPU is unknown.
 
 Set `detector.ner.modelDir` for a different path, or set
 `AIDLP_NER_MODEL_DIR` to override it. Relative paths resolve from the
@@ -485,12 +496,35 @@ To enable Tier 2, use the following `detector` block in `aidlp-host.json`.
 }
 ```
 
-Tier 2 uses the same AllMiniLML6V2 model as `scan --classify`. Provision its
-fastembed cache beside the executable as `.fastembed_cache`, or set
-`FASTEMBED_CACHE_DIR` or `HF_HOME` to the cache root. An online
-`AIDLPAssist scan <file> --classify` run can populate the cache as part of
-provisioning. The tiered host reads these files locally and continues scanning
-with the available tiers if the cache is missing.
+Tier 2 uses the same AllMiniLML6V2 model as `scan --classify`. Set
+`FASTEMBED_CACHE_DIR` (preferred) or `HF_HOME` to the cache root. The host
+also checks `HF_HOME/hub` and defaults to checking `.fastembed_cache` beside
+the executable and in the working directory. The cache layout is:
+
+```text
+models--Qdrant--all-MiniLM-L6-v2-onnx/
+├── refs/main
+└── snapshots/<rev>/
+    ├── model.onnx
+    ├── tokenizer.json
+    ├── config.json
+    ├── special_tokens_map.json
+    └── tokenizer_config.json
+```
+
+A complete single snapshot also works without `refs/main`. Create the cache
+with Hugging Face Hub, replacing `<DIR>` with the desired cache root.
+
+```sh
+python -c "from huggingface_hub import snapshot_download; snapshot_download('Qdrant/all-MiniLM-L6-v2-onnx', cache_dir=r'<DIR>')"
+```
+
+```powershell
+$env:FASTEMBED_CACHE_DIR = 'C:\models\minilm-cache'
+```
+
+The tiered host reads these files locally and continues scanning with the
+available tiers if the cache is missing.
 
 Tier 2 reports categories and scores in `context.findings` and puts warnings in
 the existing `warnings` array. An explicit active category policy with an ID or name can block the content.

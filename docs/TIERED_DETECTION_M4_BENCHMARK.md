@@ -120,14 +120,22 @@ remains open because there is no `gemma3:4b` run on the expanded corpus.
 ## Reproduction
 
 Build the original and M4 hosts in release mode. Prepare a local encoder
-directory for each GLiNER export and set `HF_HOME` to the directory containing
-the prepopulated MiniLM cache. Run from the repo root with the desired host
-executable and model path.
+directory for each GLiNER export. On x86 CPUs without VNNI, use
+`onnx/model_uint8.onnx` (349 MB, U8U8) from Multi PII v1; `model_int8.onnx`
+(U8S8) is only accurate on VNNI CPUs (see the note below). Set `FASTEMBED_CACHE_DIR` to the prepopulated
+[MiniLM cache root](../eval/README.md#local-minilm-cache). Run from the repo
+root with the desired host executable and model path.
 
 ```sh
 AIDLP_NER_MODEL_DIR=/tmp/aidlp-m4-models/gliner_multi_pii-v1 \
-HF_HOME=/tmp/aidlp-m4-models \
+FASTEMBED_CACHE_DIR=/tmp/aidlp-m4-models \
 python3 eval/run_eval.py --engine tiered --split holdout --json
+```
+
+```powershell
+$env:AIDLP_NER_MODEL_DIR = 'C:\models\gliner_multi_pii-v1'
+$env:FASTEMBED_CACHE_DIR = 'C:\models\minilm-cache'
+python eval/run_eval.py --engine tiered --split holdout --json
 ```
 
 Repeat with `--engine ner` and `--engine regex`, and with `--split tune`.
@@ -135,3 +143,23 @@ Pass `--exe` and point `AIDLP_NER_MODEL_DIR` at the small v2.1 export for the
 baseline. Use `--baseline-regex` for its regex run. The ignored
 `ner::tests::real_gliner_model` test passed with
 `AIDLP_NER_MODEL_DIR` pointing to Multi PII v1 INT8.
+
+### Windows / non-VNNI note
+
+The Linux Multi PII v1 numbers were measured with `model_int8.onnx` on an
+AVX512-VNNI Xeon. On an AMD Ryzen 5 5600H (AVX2, no VNNI) the same INT8 file
+returned no entities in `real_gliner_model` and flagged 70.5% of clean holdout
+prompts, because ONNX Runtime's non-VNNI U8S8 kernels saturate. The loader
+therefore prefers `model_uint8.onnx` on such CPUs.
+
+Linux re-run of the holdout split (same Xeon, release build, 2026-12-13):
+
+| Engine / file | Address recall | Address precision | Clean FP | p50 / p95 |
+|---|---|---|---|---|
+| ner / `model_int8.onnx` | 73.7% (14/19) | 70.0% | 0.0% (0/44) | 26.7 / 34.6 ms |
+| ner / `model_uint8.onnx` | 57.9% (11/19) | 78.6% | 0.0% (0/44) | 29.2 / 37.6 ms |
+| tiered / `model_uint8.onnx` | 57.9% (11/19) | 78.6% | 2.3% (1/44) | 29.5 / 38.4 ms |
+| regex | 0.0% (0/19) | n/a | 0.0% (0/44) | 0.2 / 0.3 ms |
+
+Thresholds were tuned on the INT8 file, so the U8U8 file trades some address
+recall for portability. Windows verification with `model_uint8.onnx` is pending.

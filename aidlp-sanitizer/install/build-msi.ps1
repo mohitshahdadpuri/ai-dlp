@@ -18,10 +18,10 @@
     .\build-msi.ps1 -SkipBuild            # binary is already current
     .\build-msi.ps1 -IncludeOcrModels     # +21 MB, only for the OCR subcommands
     .\build-msi.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
-    # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0, 349 MB INT8).
+    # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0).
     # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
-    # Place onnx/model_int8.onnx, tokenizer.json and gliner_config.json in models\gliner.
-    # Existing model_quantized.onnx and model.onnx exports are also accepted.
+    # Default to onnx/model_uint8.onnx (349 MB, U8U8), with tokenizer.json and gliner_config.json in models\gliner.
+    # model_int8.onnx and model_quantized.onnx are accepted but require VNNI for accuracy. model.onnx is also accepted.
 #>
 [CmdletBinding()]
 param(
@@ -43,7 +43,13 @@ $ErrorActionPreference = 'Stop'
 
 $here = $PSScriptRoot
 $crateRoot = Split-Path -Parent $here
-$releaseDir = Join-Path $crateRoot "target\$Triple\release"
+$targetDir = if ($env:CARGO_TARGET_DIR) {
+    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR }
+    else { [IO.Path]::GetFullPath((Join-Path $crateRoot $env:CARGO_TARGET_DIR)) }
+} else {
+    Join-Path $crateRoot 'target'
+}
+$releaseDir = Join-Path $targetDir "$Triple\release"
 $exePath = Join-Path $releaseDir $ExeName
 $outDir = Join-Path $crateRoot 'dist'
 $objDir = Join-Path $outDir 'wixobj'
@@ -62,10 +68,11 @@ if (-not $SkipBuild) {
     # --target is not redundant. With an explicit target, RUSTFLAGS applies to
     # the target only; without one it also hits build scripts and proc macros,
     # which do not link statically and fail in confusing ways.
-    # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's newer
-    # build-dir layout that is target\release\build, and the copy fails on a
-    # fresh clone unless these folders exist.
-    New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir 'build\deps'), (Join-Path $releaseDir 'build\examples') | Out-Null
+    # ort-sys rc.12 copy-dylibs needs deps and examples under the copy destination.
+    # Cargo's build-dir layout can put that destination under the profile's build directory.
+    $dllDirs = 'build\deps', 'build\examples', 'deps', 'examples' |
+        ForEach-Object { Join-Path $releaseDir $_ }
+    New-Item -ItemType Directory -Force -Path $dllDirs | Out-Null
     $previous = $env:RUSTFLAGS
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
     try {
@@ -134,7 +141,8 @@ if ($IncludeOcrModels) {
 $nerPayload = @()
 if ($IncludeNerModels) {
     $nerDir = Join-Path $crateRoot 'models\gliner'
-    $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
+    $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_uint8.onnx') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $nerDir 'model_int8.onnx') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $nerDir 'model.onnx') -PathType Leaf)
     if ($hasOnnx -and
@@ -144,7 +152,7 @@ if ($IncludeNerModels) {
     }
     else {
         Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
-        Write-Warning "See the recommended INT8 export at https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
+        Write-Warning "See the recommended U8U8 export at https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
     }
 }
 

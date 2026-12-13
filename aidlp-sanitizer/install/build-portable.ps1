@@ -13,10 +13,10 @@
     .\build-portable.ps1 -SkipBuild                 # target\release is current
     .\build-portable.ps1 -LlmEndpoint http://host:11434/api/chat
     .\build-portable.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
-    # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0, 349 MB INT8).
+    # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0).
     # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
-    # Place onnx/model_int8.onnx, tokenizer.json and gliner_config.json in models\gliner.
-    # Existing model_quantized.onnx and model.onnx exports are also accepted.
+    # Default to onnx/model_uint8.onnx (349 MB, U8U8), with tokenizer.json and gliner_config.json in models\gliner.
+    # model_int8.onnx and model_quantized.onnx are accepted but require VNNI for accuracy. model.onnx is also accepted.
 #>
 [CmdletBinding()]
 param(
@@ -33,12 +33,20 @@ $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvoca
 $crate = Split-Path -Parent $here
 $repo = Split-Path -Parent $crate
 
+$targetDir = if ($env:CARGO_TARGET_DIR) {
+    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR }
+    else { [IO.Path]::GetFullPath((Join-Path $crate $env:CARGO_TARGET_DIR)) }
+} else {
+    Join-Path $crate 'target'
+}
+$releaseDir = Join-Path $targetDir 'release'
+
 if (-not $SkipBuild) {
-    $releaseDir = Join-Path $crate 'target\release'
-    # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's newer
-    # build-dir layout that is target\release\build, and the copy fails on a
-    # fresh clone unless these folders exist.
-    New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir 'build\deps'), (Join-Path $releaseDir 'build\examples') | Out-Null
+    # ort-sys rc.12 copy-dylibs needs deps and examples under the copy destination.
+    # Cargo's build-dir layout can put that destination under the profile's build directory.
+    $dllDirs = 'build\deps', 'build\examples', 'deps', 'examples' |
+        ForEach-Object { Join-Path $releaseDir $_ }
+    New-Item -ItemType Directory -Force -Path $dllDirs | Out-Null
     Push-Location $crate
     try {
         cargo build --release
@@ -46,7 +54,7 @@ if (-not $SkipBuild) {
     } finally { Pop-Location }
 }
 
-$exe = Join-Path $crate 'target\release\AIDLPAssist.exe'
+$exe = Join-Path $releaseDir 'AIDLPAssist.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "Release binary not found: $exe" }
 
 $outDir = Join-Path $crate 'dist'
@@ -63,7 +71,8 @@ New-Item -ItemType Directory -Path $bundleModels -Force | Out-Null
 Get-ChildItem -LiteralPath $models -File | Copy-Item -Destination $bundleModels
 if ($IncludeNerModels) {
     $nerDir = Join-Path $models 'gliner'
-    $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
+    $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_uint8.onnx') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $nerDir 'model_int8.onnx') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $nerDir 'model.onnx') -PathType Leaf)
     if ($hasOnnx -and
@@ -73,7 +82,7 @@ if ($IncludeNerModels) {
     }
     else {
         Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
-        Write-Warning "See the recommended INT8 export at https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
+        Write-Warning "See the recommended U8U8 export at https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
     }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'prompts') -Destination $bundle -Recurse

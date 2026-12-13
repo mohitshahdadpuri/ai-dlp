@@ -367,11 +367,34 @@ struct Model {
 }
 
 fn model_path(dir: &Path) -> std::path::PathBuf {
-    ["model_quantized.onnx", "model_int8.onnx"]
+    model_path_for(dir, x86_without_vnni())
+}
+
+/// INT8 (U8S8) exports are tuned and accurate on VNNI CPUs, but ONNX Runtime's
+/// AVX2 U8S8 kernels saturate without VNNI, so prefer the U8U8 export there.
+fn model_path_for(dir: &Path, without_vnni: bool) -> std::path::PathBuf {
+    let order: [&str; 3] = if without_vnni {
+        ["model_uint8.onnx", "model_quantized.onnx", "model_int8.onnx"]
+    } else {
+        ["model_quantized.onnx", "model_int8.onnx", "model_uint8.onnx"]
+    };
+    order
         .into_iter()
         .map(|name| dir.join(name))
         .find(|path| path.is_file())
         .unwrap_or_else(|| dir.join("model.onnx"))
+}
+
+fn x86_without_vnni() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        !std::arch::is_x86_feature_detected!("avx512vnni")
+            && !std::arch::is_x86_feature_detected!("avxvnni")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
 }
 
 impl Model {
@@ -379,8 +402,18 @@ impl Model {
         let onnx = model_path(dir);
         ensure!(
             onnx.is_file(),
-            "missing model_quantized.onnx, model_int8.onnx or model.onnx"
+            "missing model_uint8.onnx, model_quantized.onnx, model_int8.onnx or model.onnx"
         );
+        if matches!(
+            onnx.file_name().and_then(|name| name.to_str()),
+            Some("model_int8.onnx" | "model_quantized.onnx")
+        ) && x86_without_vnni()
+        {
+            hlog!(
+                crate::LOG_WARN,
+                "INT8 (U8S8) GLiNER exports lose accuracy on CPUs without VNNI. Use model_uint8.onnx from the same export."
+            );
+        }
         let config = ModelConfig::from_json(
             serde_json::from_slice(
                 &std::fs::read(dir.join("gliner_config.json"))
@@ -837,11 +870,17 @@ mod tests {
         std::fs::create_dir_all(&fixture).unwrap();
         let quantized = fixture.join("model_quantized.onnx");
         let int8 = fixture.join("model_int8.onnx");
+        let uint8 = fixture.join("model_uint8.onnx");
         assert_eq!(model_path(&fixture), fixture.join("model.onnx"));
+        std::fs::write(&uint8, "").unwrap();
+        assert_eq!(model_path_for(&fixture, false), uint8);
+        assert_eq!(model_path_for(&fixture, true), uint8);
         std::fs::write(&int8, "").unwrap();
-        assert_eq!(model_path(&fixture), int8);
+        assert_eq!(model_path_for(&fixture, false), int8);
+        assert_eq!(model_path_for(&fixture, true), uint8);
         std::fs::write(&quantized, "").unwrap();
-        assert_eq!(model_path(&fixture), quantized);
+        assert_eq!(model_path_for(&fixture, false), quantized);
+        assert_eq!(model_path_for(&fixture, true), uint8);
         std::fs::remove_dir_all(&fixture).unwrap();
         assert_eq!(ModelConfig::from_json(json!({})).unwrap().max_width, 12);
         assert_eq!(

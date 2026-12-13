@@ -24,7 +24,13 @@ $ErrorActionPreference = 'Stop'
 
 $here = $PSScriptRoot
 $crateRoot = Split-Path -Parent $here
-$releaseDir = Join-Path $crateRoot 'target\release'
+$targetDir = if ($env:CARGO_TARGET_DIR) {
+    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR }
+    else { [IO.Path]::GetFullPath((Join-Path $crateRoot $env:CARGO_TARGET_DIR)) }
+} else {
+    Join-Path $crateRoot 'target'
+}
+$releaseDir = Join-Path $targetDir 'release'
 $exePath = Join-Path $releaseDir $ExeName
 $iss = Join-Path $here 'setup.iss'
 $outDir = Join-Path $crateRoot 'dist'
@@ -37,10 +43,11 @@ if (-not $SkipBuild) {
         throw 'cargo is not on PATH. Install Rust, or pass -SkipBuild if the binary is already built.'
     }
     Write-Host 'Building the release binary...'
-    # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's newer
-    # build-dir layout that is target\release\build, and the copy fails on a
-    # fresh clone unless these folders exist.
-    New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir 'build\deps'), (Join-Path $releaseDir 'build\examples') | Out-Null
+    # ort-sys rc.12 copy-dylibs needs deps and examples under the copy destination.
+    # Cargo's build-dir layout can put that destination under the profile's build directory.
+    $dllDirs = 'build\deps', 'build\examples', 'deps', 'examples' |
+        ForEach-Object { Join-Path $releaseDir $_ }
+    New-Item -ItemType Directory -Force -Path $dllDirs | Out-Null
     Push-Location $crateRoot
     try {
         cargo build --release
