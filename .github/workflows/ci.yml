@@ -51,6 +51,14 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Pre-create ort-sys DLL copy folders
+        # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's
+        # newer build-dir layout that is target/debug/build, and the copy fails
+        # on a fresh checkout unless these folders exist (same as build-msi.ps1).
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path target/debug/build/deps, target/debug/build/examples | Out-Null
+
       - name: Build all targets
         run: cargo build --locked --all-targets
 
