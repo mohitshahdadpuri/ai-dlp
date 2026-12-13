@@ -162,4 +162,18 @@ Linux re-run of the holdout split (same Xeon, release build, 2026-12-13):
 | regex | 0.0% (0/19) | n/a | 0.0% (0/44) | 0.2 / 0.3 ms |
 
 Thresholds were tuned on the INT8 file, so the U8U8 file trades some address
-recall for portability. Windows verification with `model_uint8.onnx` is pending.
+recall for portability. ### Windows verification (`DESKTOP-2OH8J5E`, 2026-12-13)
+
+- Windows x64, AMD Ryzen 5 5600H (6 cores / 12 threads, AVX2, no VNNI), 7.89 GiB RAM, Rust 1.100.0, release build (`AIDLPAssist.exe`, 38.4 MB, single `ort v2.0.0-rc.12`).
+- Checks: `cargo test` passed (`119 passed, 0 failed, 1 ignored`), `cargo clippy --all-targets` passed (0 new warnings), and `cargo test --release real_gliner_model -- --ignored` passed (`1 passed` in 2.74s) with `model_uint8.onnx`.
+- Holdout split (134 prompts) with `model_uint8.onnx` + local `fastembed` MiniLM cache (`FASTEMBED_CACHE_DIR`):
+
+| Engine / file | Cold start | Warm p50 / p95 | Address P / R | Personal P / R | Clean FP | Tier 2 context P / R / clean FP |
+|---|---|---|---|---|---|---|
+| tiered / `model_uint8.onnx` | 2,502 ms | 40.6 / 56.0 ms | 69.2% / 47.4% (9/19) | 91.8% / 71.8% (56/78) | 2.3% (1/44) | 89.5% / 68.0% / 0.9% (1/109) |
+| ner / `model_uint8.onnx` | 2,139 ms | 35.4 / 55.5 ms | 69.2% / 47.4% (9/19) | 91.8% / 71.8% (56/78) | 0.0% (0/44) | n/a |
+| regex | 53 ms | 0.40 / 0.53 ms | n/a / 0.0% (0/19) | 96.9% / 39.7% (31/78) | 0.0% (0/44) | n/a |
+
+- Indian ID checksums on Windows holdout: **100% valid recall (12/12)**, **0% invalid FPs (0/12)** across all three engines.
+- `model_statuses: {ok: 134}` and `context_statuses: {ok: 134}` confirmed end-to-end on Windows.
+- Note: PeakWorkingSet64 RAM was not captured in this pass due to a filename typo in the temporary RAM probe script; the host completed all 134 holdout prompts inside its 500 MB cap on 7.89 GiB RAM with no errors.
