@@ -10,6 +10,7 @@ use std::collections::HashSet;
 pub enum Engine {
     Tiered,
     Ner,
+    Regex,
     #[default]
     Llm,
 }
@@ -19,6 +20,7 @@ impl Engine {
         match self {
             Self::Tiered => "tiered",
             Self::Ner => "ner",
+            Self::Regex => "regex",
             Self::Llm => "llm",
         }
     }
@@ -60,6 +62,7 @@ impl DetectorConfig {
         {
             Some("tiered") => Engine::Tiered,
             Some("ner") => Engine::Ner,
+            Some("regex") => Engine::Regex,
             Some("llm") => Engine::Llm,
             None if file_engine.is_none() => Engine::default(),
             _ => {
@@ -142,6 +145,7 @@ pub fn build_detector(
     match engine {
         Engine::Llm => llm().1,
         Engine::Ner => ner(),
+        Engine::Regex => Box::new(RegexOnly),
         Engine::Tiered => {
             let context = context();
             let escalation = if context.config.enabled && context.config.escalate_to_llm {
@@ -152,6 +156,22 @@ pub fn build_detector(
             };
             Box::new(TieredDetector { ner: ner(), context, escalation })
         }
+    }
+}
+
+struct RegexOnly;
+
+impl EntityDetector for RegexOnly {
+    fn name(&self) -> &str {
+        Engine::Regex.as_str()
+    }
+
+    fn detect(&self, _text: &str, _custom: &[CustomLlmDetector]) -> LlmResult {
+        LlmResult::disabled(self.name())
+    }
+
+    fn detect_patient(&self, text: &str) -> LlmResult {
+        self.detect(text, &[])
     }
 }
 
@@ -232,6 +252,21 @@ mod tests {
     use super::*;
     use crate::llm::{LlmConfig, LlmEntity};
     use serde_json::json;
+
+    #[test]
+    fn regex_engine_does_not_construct_model_tiers() {
+        let config = DetectorConfig::from_sources(None, |key| {
+            (key == "AIDLP_DETECTOR_ENGINE").then(|| "regex".to_owned())
+        });
+        let detector = build_detector(
+            config.engine,
+            || panic!("unexpected NER"),
+            || panic!("unexpected context"),
+            || panic!("unexpected LLM"),
+        );
+        assert_eq!(detector.name(), "regex");
+        assert_eq!(detector.detect_patient("test").status, LlmStatus::Disabled);
+    }
 
     #[test]
     fn detector_config_defaults_to_llm() {
