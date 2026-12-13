@@ -28,6 +28,7 @@
   {
     "label": "Issuer Identification Number",
     "detector": "IIN",
+    "context": {"keywords": ["issuer identification number", "iin", "bank identification number"], "window": 40, "require": true},
     "placeholder": "IIN",
     "pattern": "\\b(\\d{4}[\\s-]?\\d{2})\\b"
   },
@@ -64,6 +65,7 @@
   {
     "label": "National Identification Number",
     "detector": "Aadhar",
+    "context": {"keywords": ["aadhaar", "aadhar", "uid", "आधार"], "window": 40, "require": false},
     "validate": "verhoeff",
     "placeholder": "AADHAAR",
     "pattern": "\\b(?:[2-9]\\d{11}|[2-9]\\d{3}\\s\\d{4}\\s\\d{4}|[2-9]\\d{3}-\\d{4}-\\d{4}|[2-9]\\d{3}/\\d{4}/\\d{4}|[2-9]\\d{3}\\.\\d{4}\\.\\d{4})\\b"
@@ -71,12 +73,14 @@
   {
     "label": "Voter ID",
     "detector": "VoterID",
+    "context": {"keywords": ["voter id", "voter card", "epic number", "मतदाता पहचान पत्र"], "window": 40, "require": true},
     "placeholder": "VOTER_ID",
     "pattern": "\\b([A-Z]{3}\\d{7})\\b"
   },
   {
     "label": "Passport Number",
     "detector": "Passport",
+    "context": {"keywords": ["passport", "पासपोर्ट"], "window": 40, "require": true},
     "placeholder": "PASSPORT",
     "pattern": "\\b([A-Z]-?[0-9]{7})\\b"
   },
@@ -89,6 +93,7 @@
   {
     "label": "Postal code",
     "detector": "Postal",
+    "context": {"keywords": ["postal code", "postcode", "zip code", "pin code", "pincode", "पिन कोड"], "window": 40, "require": true},
     "placeholder": "POSTCODE",
     "pattern": "\\b(\\d{3}\\s?\\d{3})\\b"
   },

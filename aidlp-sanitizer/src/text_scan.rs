@@ -35,7 +35,7 @@
 
 use crate::llm::LlmResult;
 use crate::validate::Validator;
-use regex::{Regex, RegexSet};
+use regex::{Match, Regex, RegexSet, RegexSetBuilder};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -57,6 +57,49 @@ pub struct Detector {
     pub placeholder: String,
     re: Regex,
     validator: Option<Validator>,
+    context: Option<KeywordContext>,
+}
+
+struct KeywordContext {
+    keywords: Option<RegexSet>,
+    window: usize,
+    require: bool,
+}
+
+impl KeywordContext {
+    fn from_json(value: &Value, name: &str) -> Self {
+        let keywords = value
+            .get("keywords")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|keyword| !keyword.is_empty())
+            .map(regex::escape);
+        let keywords = RegexSetBuilder::new(keywords).case_insensitive(true).build()
+            .map_err(|err| hlog!(crate::LOG_WARN, "pattern {name}: unusable context keywords: {err}"))
+            .ok();
+        Self {
+            keywords,
+            window: value.get("window").and_then(Value::as_u64)
+                .and_then(|window| usize::try_from(window).ok()).unwrap_or(40),
+            require: value.get("require").and_then(Value::as_bool).unwrap_or(false),
+        }
+    }
+
+    fn has_evidence(&self, text: &str, matched: Match<'_>) -> bool {
+        let Some(keywords) = &self.keywords else {
+            return false;
+        };
+        let before = &text[..matched.start()];
+        let after = &text[matched.end()..];
+        let start = before.char_indices().rev().take(self.window).last()
+            .map_or(before.len(), |(offset, _)| offset);
+        let end = after.char_indices().nth(self.window)
+            .map_or(after.len(), |(offset, _)| offset);
+        keywords.is_match(&before[start..]) || keywords.is_match(&after[..end])
+    }
 }
 
 pub struct TextDetectors {
@@ -122,8 +165,11 @@ impl TextDetectors {
                 validator
             });
 
+            let context = entry.get("context").filter(|value| value.is_object())
+                .map(|value| KeywordContext::from_json(value, &name));
+
             match Regex::new(pattern) {
-                Ok(re) => detectors.push(Detector { name, placeholder, re, validator }),
+                Ok(re) => detectors.push(Detector { name, placeholder, re, validator, context }),
                 Err(e) => skipped.push(format!("{name}: not a valid regex ({e})")),
             }
         }
@@ -636,6 +682,13 @@ pub fn scan_with_llm(
             if m.is_empty() || det.validator.is_some_and(|validator| !validator.accepts(m.as_str())) {
                 continue;
             }
+            if let Some(context) = &det.context {
+                if context.has_evidence(text, m) {
+                    hlog!(crate::LOG_DEBUG, "pattern {}: nearby keyword matched", det.name);
+                } else if context.require {
+                    continue;
+                }
+            }
             let (disposition, policy) = disposition_for(policies, &det.name);
             let replacement = (disposition == Disposition::Replace)
                 .then(|| placeholder_for(&det.placeholder, m.as_str(), salt));
@@ -1109,6 +1162,52 @@ mod tests {
         assert!(detectors.skipped.is_empty());
         let outcome = scan("123", &detectors, &PolicyIndex::from_json(None), "test-salt");
         assert_eq!(patterns_of(&outcome), ["Future ID"]);
+    }
+
+    #[test]
+    fn weak_shipped_patterns_require_context() {
+        for (candidate, context, detector) in [
+            ("560001", "PIN CODE", "Postal"),
+            ("1234-56", "issuer identification number", "IIN"),
+            ("A-1234567", "पासपोर्ट", "Passport"),
+            ("ABC1234567", "Voter ID", "VoterID"),
+        ] {
+            assert!(patterns_of(&scan_shipped(candidate)).is_empty(), "{candidate}");
+            assert_eq!(
+                patterns_of(&scan_shipped(&format!("{context}: {candidate}"))),
+                [detector],
+            );
+        }
+    }
+
+    #[test]
+    fn context_window_counts_unicode_scalars_on_both_sides() {
+        let detectors = TextDetectors::from_json_str(
+            r#"[{"label":"ID","pattern":"1234",
+                 "context":{"keywords":["é","आधार","a+b"],"window":5,"require":true}}]"#,
+        ).unwrap();
+        let policies = PolicyIndex::from_json(None);
+        for text in ["É🙂🙂🙂 1234", "1234 🙂🙂🙂É", "आधार 1234", "1234 आधार", "a+b 1234"] {
+            assert_eq!(patterns_of(&scan(text, &detectors, &policies, "s")), ["ID"], "{text}");
+        }
+        for text in ["É🙂🙂🙂🙂 1234", "1234 🙂🙂🙂🙂É", "आधार🙂 1234", "aaab 1234"] {
+            assert!(patterns_of(&scan(text, &detectors, &policies, "s")).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn optional_keyword_is_evidence_without_changing_the_finding() {
+        let detectors = TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap();
+        let aadhaar = detectors.detectors.iter().find(|detector| detector.name == "Aadhar").unwrap();
+        let context = aadhaar.context.as_ref().unwrap();
+        assert!(!context.require);
+        let text = "आधार 2345 6789 0124";
+        assert!(context.has_evidence(text, aadhaar.re.find(text).unwrap()));
+        for text in [text, "2345 6789 0124"] {
+            let outcome = scan_shipped(text);
+            assert_eq!(patterns_of(&outcome), ["Aadhar"]);
+            assert_eq!(outcome.json["matches"][0]["value"], "2345 6789 0124");
+        }
     }
 
     fn policies() -> Value {
