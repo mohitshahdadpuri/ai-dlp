@@ -173,14 +173,7 @@ fn local_model() -> Result<&'static Mutex<TextEmbedding>> {
     }
 
     let model = TextEmbedding::get_model_info(&EmbeddingModel::AllMiniLML6V2)?;
-    let fastembed = std::env::var_os("FASTEMBED_CACHE_DIR");
-    let hf_home = std::env::var_os("HF_HOME");
-    let roots = cache_roots(
-        fastembed.as_deref().map(Path::new),
-        hf_home.as_deref().map(Path::new),
-    );
-    let model_dir = format!("models--{}", model.model_code.replace('/', "--"));
-    let snapshot = find_cached_snapshot(&roots, &model_dir, &model.model_file)?;
+    let snapshot = local_minilm_snapshot()?;
     let read = |name: &str| {
         std::fs::read(snapshot.join(name)).with_context(|| format!("read cached MiniLM {name}"))
     };
@@ -198,6 +191,20 @@ fn local_model() -> Result<&'static Mutex<TextEmbedding>> {
         InitOptionsUserDefined::new().with_intra_threads(threads),
     )?;
     Ok(crate::EMBEDDING_MODEL.get_or_init(|| Arc::new(Mutex::new(model))))
+}
+
+/// Where the cached MiniLM snapshot is, checked without loading the model, so
+/// the host can warn at startup when Tier 2 has nothing to run on.
+pub fn local_minilm_snapshot() -> Result<PathBuf> {
+    let model = TextEmbedding::get_model_info(&EmbeddingModel::AllMiniLML6V2)?;
+    let fastembed = std::env::var_os("FASTEMBED_CACHE_DIR");
+    let hf_home = std::env::var_os("HF_HOME");
+    let roots = cache_roots(
+        fastembed.as_deref().map(Path::new),
+        hf_home.as_deref().map(Path::new),
+    );
+    let model_dir = format!("models--{}", model.model_code.replace('/', "--"));
+    find_cached_snapshot(&roots, &model_dir, &model.model_file)
 }
 
 fn cache_roots(fastembed: Option<&Path>, hf_home: Option<&Path>) -> Vec<PathBuf> {

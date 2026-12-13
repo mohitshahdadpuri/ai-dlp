@@ -12,12 +12,13 @@
     .\build-portable.ps1
     .\build-portable.ps1 -SkipBuild                 # target\release is current
     .\build-portable.ps1 -LlmEndpoint http://host:11434/api/chat
-    .\build-portable.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
+    .\build-portable.ps1 -IncludeNerModels     # optional Tier 1 GLiNER + Tier 2 MiniLM models
     # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0).
     # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
     # Ship onnx/model_uint8.onnx (349 MB, U8U8) for all x86 CPUs.
     # Place it directly in models\gliner with tokenizer.json and gliner_config.json.
     # model_int8.onnx and model_quantized.onnx are accepted but require VNNI for accuracy. model.onnx is also accepted.
+    # MiniLM comes from .fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx (crate dir or FASTEMBED_CACHE_DIR).
 #>
 [CmdletBinding()]
 param(
@@ -30,6 +31,34 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The cached MiniLM snapshot (Tier 2 context model) that -IncludeNerModels also
+# bundles: refs\main plus snapshots\<revision>, the layout the host reads from
+# .fastembed_cache beside the exe. FASTEMBED_CACHE_DIR wins over the crate's
+# own .fastembed_cache (where 'cargo test' leaves it).
+function Find-MiniLmCache([string]$CrateDir) {
+    $name = 'models--Qdrant--all-MiniLM-L6-v2-onnx'
+    $files = 'model.onnx', 'tokenizer.json', 'config.json', 'special_tokens_map.json', 'tokenizer_config.json'
+    $roots = @()
+    if ($env:FASTEMBED_CACHE_DIR) { $roots += $env:FASTEMBED_CACHE_DIR }
+    $roots += (Join-Path $CrateDir '.fastembed_cache')
+    foreach ($root in $roots) {
+        $dir = Join-Path $root $name
+        $ref = Join-Path $dir 'refs\main'
+        if (-not (Test-Path -LiteralPath $ref -PathType Leaf)) { continue }
+        $revision = (Get-Content -LiteralPath $ref -Raw).Trim()
+        if ($revision -notmatch '^[0-9a-fA-F]{40}$') { continue }
+        $snapshot = Join-Path $dir "snapshots\$revision"
+        $absent = @($files | Where-Object { -not (Test-Path -LiteralPath (Join-Path $snapshot $_) -PathType Leaf) })
+        if ($absent.Count -eq 0) {
+            return [pscustomobject]@{
+                Name = $name; Ref = $ref; Revision = $revision; Snapshot = $snapshot; Files = $files
+            }
+        }
+    }
+    return $null
+}
+$miniLmMissing = 'MiniLM (Tier 2) cache not found. Run the host or cargo test once with network access to fill aidlp-sanitizer\.fastembed_cache, or set FASTEMBED_CACHE_DIR; tiered mode will run without Tier 2 until it is present.'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $crate = Split-Path -Parent $here
 $repo = Split-Path -Parent $crate
@@ -88,6 +117,20 @@ if ($IncludeNerModels) {
     else {
         Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
         Write-Warning "Download onnx/model_uint8.onnx (U8U8), tokenizer.json and gliner_config.json from https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
+    }
+    $miniLm = Find-MiniLmCache $crate
+    if ($miniLm) {
+        $bundleMiniLm = Join-Path $bundle ".fastembed_cache\$($miniLm.Name)"
+        $bundleRefs = Join-Path $bundleMiniLm 'refs'
+        $bundleSnapshot = Join-Path $bundleMiniLm "snapshots\$($miniLm.Revision)"
+        New-Item -ItemType Directory -Path $bundleRefs, $bundleSnapshot -Force | Out-Null
+        Copy-Item -LiteralPath $miniLm.Ref -Destination $bundleRefs
+        foreach ($file in $miniLm.Files) {
+            Copy-Item -LiteralPath (Join-Path $miniLm.Snapshot $file) -Destination $bundleSnapshot
+        }
+    }
+    else {
+        Write-Warning $miniLmMissing
     }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'prompts') -Destination $bundle -Recurse

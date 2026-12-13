@@ -435,6 +435,19 @@ async function openPolicies(window) {
     r = await record('ok', 4000, [{ category: 'PersonName', count: 1, action: 'replace', source: 'llm' }]);
     ok('the note clears once the LLM answers again', !note(r));
 
+    window.AIDLP_PANEL.record({ tool: 't', event: 'submit', action: 'replace', sent: true, at: 4500,
+      items: [{ category: 'PAN', count: 1, action: 'replace', source: 'regex' }],
+      llm: { model: 'tiered', latencyMs: 0, status: 'disabled', missingModels: ['gliner', 'minilm'] } });
+    await tick(window, 80);
+    r = shadow(window);
+    const modelNote = r.querySelector('.body .model-note');
+    ok('missing local models show a subtle note', !!modelNote && /GLiNER \+ MiniLM model missing/.test(modelNote.textContent),
+      modelNote ? modelNote.textContent : listText(r));
+    ok('missing models are not shown as "LLM offline"', !note(r));
+
+    r = await record('ok', 4800, [{ category: 'PersonName', count: 1, action: 'replace', source: 'llm' }]);
+    ok('the model note clears once the models are back', !r.querySelector('.body .model-note'));
+
     r = await record(null, 5000, [{ category: 'malware', count: 1, action: 'block' }]);
     ok('a file finding gets no source tag', /malware/.test(listText(r)) && !/malware \[/.test(listText(r)), listText(r));
     ok('footer is the history footer', !!r.querySelector('.foot [data-clear]'));

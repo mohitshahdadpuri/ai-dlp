@@ -374,6 +374,21 @@ fn model_path_for(dir: &Path) -> std::path::PathBuf {
         .unwrap_or_else(|| dir.join("model.onnx"))
 }
 
+/// The files `Model::load` needs that are absent from `dir`, checked without
+/// loading anything, so the host can warn at startup instead of at first scan.
+pub fn missing_model_files(dir: &Path) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if !model_path_for(dir).is_file() {
+        missing.push("model_uint8.onnx");
+    }
+    for file in ["tokenizer.json", "gliner_config.json"] {
+        if !dir.join(file).is_file() {
+            missing.push(file);
+        }
+    }
+    missing
+}
+
 fn x86_without_vnni() -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
@@ -877,6 +892,22 @@ mod tests {
                 .max_width,
             5
         );
+    }
+
+    #[test]
+    fn missing_model_files_lists_what_load_needs() {
+        let dir = std::env::temp_dir().join(format!("aidlp-ner-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            missing_model_files(&dir),
+            ["model_uint8.onnx", "tokenizer.json", "gliner_config.json"]
+        );
+        for file in ["model_uint8.onnx", "tokenizer.json", "gliner_config.json"] {
+            std::fs::write(dir.join(file), b"{}").unwrap();
+        }
+        assert!(missing_model_files(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

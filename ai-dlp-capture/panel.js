@@ -45,6 +45,19 @@
   // neither earns the note.
   const llmOffline = (status) => status === 'timeout' || status === 'down';
   const OFFLINE_NOTE = 'LLM offline, pattern checks only';
+  // The local host reports llm.missingModels when the tiered/ner engine started
+  // without its GLiNER (Tier 1) or MiniLM (Tier 2) model. Pattern checks still
+  // run, so this is a quiet note, not a warning.
+  const MODEL_LABELS = { gliner: 'GLiNER', minilm: 'MiniLM' };
+  const missingModelsOf = (llm) => (llm && Array.isArray(llm.missingModels)
+    ? llm.missingModels.filter((m) => typeof m === 'string' && m) : []);
+  const modelNote = (missing) => {
+    if (!missing || !missing.length) return '';
+    const names = missing.map((m) => MODEL_LABELS[m] || m).join(' + ');
+    return `<div class="model-note" role="note" title="The local engine is running without ${esc(names)}; ` +
+      `place the model files beside AIDLPAssist.exe to restore full detection.">` +
+      `<span class="model-dot"></span>Reduced detection: ${esc(names)} model missing</div>`;
+  };
 
   // Which detector found a text finding. File findings carry no source and
   // get no tag: "Pattern" would be wrong for a malware or type block.
@@ -62,6 +75,7 @@
   let section = 'history';                // history | policies
   let liveStatus = null;                  // { text, tone }
   let lastLlmStatus = null;               // ok | timeout | down | disabled
+  let lastMissingModels = null;           // e.g. ['gliner'], from the latest scan
   let detailId = null;                    // policy or history entry being examined
   let adminDrawer = null;                 // null | 'create' | 'upload'
   let lastHistory = [];                   // last rendered list, for detail lookup
@@ -230,6 +244,8 @@
   .tag.src-pattern { background: #f1f3f4; color: #5f6368; font-weight: 600; text-transform: none; letter-spacing: normal; }
   .offline-note { font-size: 11px; color: #8a5a00; background: #fffbe6; padding: 6px 12px; border-bottom: 1px solid rgba(0,0,0,.06); display: flex; align-items: center; gap: 6px; }
   .offline-dot { width: 6px; height: 6px; border-radius: 50%; background: #ea8600; flex: 0 0 auto; }
+  .model-note { font-size: 11px; color: #5f6368; background: #f6f7f9; padding: 5px 12px; border-bottom: 1px solid rgba(0,0,0,.06); display: flex; align-items: center; gap: 6px; }
+  .model-dot { width: 6px; height: 6px; border-radius: 50%; background: #9aa0a6; flex: 0 0 auto; }
   .when { margin-left: auto; color: #9aa0a6; font-size: 11px; }
   .l2 { color: #5f6368; margin-top: 3px; }
   .empty { color: #9aa0a6; text-align: center; padding: 26px 8px; line-height: 1.6; }
@@ -629,6 +645,7 @@
         <div class="dtl">
           <div class="dtl-h"><span class="tag ${esc(mapTag(e))}">${esc(e.type || '—')}</span> ${esc(e.status || '')}</div>
           ${isOfflineEntry ? `<div class="offline-note"><span class="offline-dot"></span>${OFFLINE_NOTE} (${esc(e.llm.status)})</div>` : ''}
+          ${modelNote(missingModelsOf(e.llm))}
           <div class="kv"><span>When</span><b>${esc(when.toLocaleString())}</b></div>
           <div class="kv"><span>Application</span><b>${esc(e.tool || '—')}</b></div>
           <div class="kv"><span>Trigger</span><b>${esc(e.event || '—')}</b></div>
@@ -667,9 +684,9 @@
       // over a newer one, or one outage would keep the note up for good.
       const latestLlm = (res.entries || []).find((x) => x && x.llm && x.llm.status);
       const llmNow = lastLlmStatus || (latestLlm ? latestLlm.llm.status : null);
-      const offlineBanner = llmOffline(llmNow)
+      const offlineBanner = (llmOffline(llmNow)
         ? `<div class="offline-note"><span class="offline-dot"></span>${OFFLINE_NOTE}</div>`
-        : '';
+        : '') + modelNote(lastMissingModels || (latestLlm ? missingModelsOf(latestLlm.llm) : []));
 
       const banner = res.remoteStatus === 'error'
         ? `<div class="warnbar">Earlier history unavailable — ${esc(res.error || 'service unreachable')}.
@@ -1206,6 +1223,7 @@
     record(entry) {
       if (entry && entry.llm && entry.llm.status) {
         lastLlmStatus = entry.llm.status;
+        lastMissingModels = missingModelsOf(entry.llm);
       }
       // Only actions worth reviewing raise the indicator; a clean prompt
       // sailing through is not news.
