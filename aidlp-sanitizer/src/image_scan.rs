@@ -265,7 +265,7 @@ pub fn sanitize(
             document_confidence: None,
         },
         Some(
-            json!({"imageProtection":true,"scanComplete":true,"outputName":format!("{stem}-sanitized.png"),"mimeType":"image/png","warningCount":warning_count}),
+            json!({"imageProtection":true,"scanComplete":true,"outputName":format!("{stem}-sanitized.png"),"mimeType":"image/png","warningCount":warning_count,"engine":crate::detector_config().engine.as_str()}),
         ),
     ))
 }

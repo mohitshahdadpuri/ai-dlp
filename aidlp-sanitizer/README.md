@@ -443,3 +443,25 @@ written to the MV3 APIs but untested. Three behaviours to confirm on your machin
 3. IndexedDB round-tripping a large File/Blob between popup → worker → offscreen.
 
 If anything misbehaves, paste the error and I'll adjust.
+
+### Local GLiNER detection
+
+Set `detector.engine` to `"ner"` to use regex, checksums and local GLiNER.
+Existing installs default to `"llm"`. `AIDLP_DETECTOR_ENGINE` overrides the
+configured engine.
+
+Put a GLiNER v2.1 span-mode ONNX export in `models/gliner` beside the host
+executable. The directory needs these files.
+
+- `model_quantized.onnx` (preferred INT8 export) or `model.onnx`
+- `tokenizer.json` and `gliner_config.json` from the same export
+
+Set `detector.ner.modelDir` for a different path, or set
+`AIDLP_NER_MODEL_DIR` to override it. Relative paths resolve from the
+executable's directory. `detector.ner.threshold` defaults to 0.5 and
+`detector.ner.maxChars` defaults to 4000 per chunk. If the model is
+unavailable, the host logs why and continues with deterministic detection.
+
+For Windows packages, place the same files in the crate's `models/gliner`
+directory and pass `-IncludeNerModels` to either `install/build-msi.ps1` or
+`install/build-portable.ps1`. Model weights are supplied separately.

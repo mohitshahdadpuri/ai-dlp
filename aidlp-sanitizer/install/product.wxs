@@ -52,7 +52,11 @@
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
         <Directory Id="CompanyDir" Name="AI DLP">
-          <Directory Id="INSTALLFOLDER" Name="Host" />
+          <Directory Id="INSTALLFOLDER" Name="Host">
+            <Directory Id="HostModelsDir" Name="models">
+              <Directory Id="GlinerModelsDir" Name="gliner" />
+            </Directory>
+          </Directory>
         </Directory>
       </Directory>
     </Directory>

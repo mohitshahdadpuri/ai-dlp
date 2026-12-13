@@ -23,7 +23,7 @@ impl Engine {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NerConfig {
     pub model_dir: String,
     pub threshold: f64,
@@ -41,8 +41,6 @@ pub struct ContextConfig {
 #[derive(Debug, PartialEq)]
 pub struct DetectorConfig {
     pub engine: Engine,
-    // The host parses these settings in M1. Their consumers arrive in M2/M3.
-    #[allow(dead_code)]
     pub ner: NerConfig,
     #[allow(dead_code)]
     pub context: ContextConfig,
@@ -75,8 +73,10 @@ impl DetectorConfig {
         Self {
             engine,
             ner: NerConfig {
-                model_dir: ner.get("modelDir").and_then(Value::as_str)
-                    .unwrap_or("models/gliner").to_string(),
+                model_dir: env("AIDLP_NER_MODEL_DIR").filter(|dir| !dir.trim().is_empty())
+                    .or_else(|| ner.get("modelDir").and_then(Value::as_str).map(str::to_owned))
+                    .or_else(|| file.get("ner_model_dir").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_else(|| "models/gliner".into()),
                 threshold: ner.get("threshold").and_then(Value::as_f64).unwrap_or(0.5),
                 max_chars: ner.get("maxChars").and_then(Value::as_u64).unwrap_or(4000),
             },
@@ -111,17 +111,15 @@ impl EntityDetector for LlmDetector {
     }
 }
 
-/// Tier 0 runs in text_scan for every engine. In M1, both Tiered and Ner have
-/// no model tiers, so the model result is Disabled and the host runs Tier 0
-/// alone. LLM escalation needs a Tier 2 result and arrives with that tier.
+/// Compose model results for the tiered engine. Tier 0 runs in text_scan.
 pub struct TieredDetector {
     engine: Engine,
     tiers: Vec<Box<dyn EntityDetector>>,
 }
 
 impl TieredDetector {
-    pub fn new(engine: Engine) -> Self {
-        Self { engine, tiers: Vec::new() }
+    pub fn new(ner: Box<dyn EntityDetector>) -> Self {
+        Self { engine: Engine::Tiered, tiers: vec![ner] }
     }
 
     fn collect_results(&self, detect: impl Fn(&dyn EntityDetector) -> LlmResult) -> LlmResult {
@@ -207,8 +205,7 @@ mod tests {
         let file = json!({"engine": "tiered"});
         for (value, expected) in [(" NeR ", Engine::Ner), ("unknown", Engine::Llm)] {
             let config = DetectorConfig::from_sources(Some(&file), |key| {
-                assert_eq!(key, "AIDLP_DETECTOR_ENGINE");
-                Some(value.into())
+                (key == "AIDLP_DETECTOR_ENGINE").then(|| value.into())
             });
             assert_eq!(config.engine, expected);
         }
@@ -231,19 +228,6 @@ mod tests {
         assert_eq!(image.status, LlmStatus::Disabled);
         assert_eq!(prompt.to_json(), llm.detect_with_custom(text, &[]).to_json());
         assert_eq!(image.to_json(), llm.detect_patient(text).to_json());
-    }
-
-    #[test]
-    fn tiered_and_ner_have_no_model_in_m1() {
-        for engine in [Engine::Tiered, Engine::Ner] {
-            let detector = TieredDetector::new(engine);
-            for result in [detector.detect("text", &[]), detector.detect_patient("image text")] {
-                assert_eq!(result.status, LlmStatus::Disabled);
-                assert_eq!(result.model, engine.as_str());
-                assert_eq!(result.latency_ms, 0);
-                assert!(result.entities.is_empty());
-            }
-        }
     }
 
     #[test]

@@ -12,10 +12,14 @@
     .\build-portable.ps1
     .\build-portable.ps1 -SkipBuild                 # target\release is current
     .\build-portable.ps1 -LlmEndpoint http://host:11434/api/chat
+    .\build-portable.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
+    # models\gliner must contain model_quantized.onnx (preferred) or model.onnx,
+    # plus tokenizer.json and gliner_config.json from the same GLiNER export.
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
+    [switch]$IncludeNerModels,
     # Overrides llm.endpoint in the bundled aidlp-host.json (default: local Ollama).
     [string]$LlmEndpoint,
     # Folder holding vcruntime140.dll etc. Default: the copies in System32.
@@ -51,7 +55,23 @@ New-Item -ItemType Directory -Path $bundle -Force | Out-Null
 
 Copy-Item -LiteralPath $exe -Destination $bundle
 Copy-Item -LiteralPath (Join-Path $crate 'patterns.json') -Destination $bundle
-Copy-Item -LiteralPath (Join-Path $crate 'models') -Destination $bundle -Recurse
+$models = Join-Path $crate 'models'
+$bundleModels = Join-Path $bundle 'models'
+New-Item -ItemType Directory -Path $bundleModels -Force | Out-Null
+Get-ChildItem -LiteralPath $models -File | Copy-Item -Destination $bundleModels
+if ($IncludeNerModels) {
+    $nerDir = Join-Path $models 'gliner'
+    $hasOnnx = (Test-Path -LiteralPath (Join-Path $nerDir 'model_quantized.onnx') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $nerDir 'model.onnx') -PathType Leaf)
+    if ($hasOnnx -and
+        (Test-Path -LiteralPath (Join-Path $nerDir 'tokenizer.json') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $nerDir 'gliner_config.json') -PathType Leaf)) {
+        Copy-Item -LiteralPath $nerDir -Destination $bundleModels -Recurse
+    }
+    else {
+        Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
+    }
+}
 Copy-Item -LiteralPath (Join-Path $repo 'prompts') -Destination $bundle -Recurse
 Copy-Item -LiteralPath (Join-Path $here 'host-setup.ps1') -Destination $bundle
 Copy-Item -Path (Join-Path $here 'portable\*') -Destination $bundle

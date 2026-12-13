@@ -61,6 +61,7 @@ macro_rules! hlog {
 // Prompt-text scanning for the browser extension (the on-device replacement
 // for the DLP server's /api/text). Reached through the "scan_text" message.
 mod detector;
+mod ner;
 mod llm;
 mod text_scan;
 mod image_scan;
@@ -4140,10 +4141,15 @@ fn detector_config() -> &'static detector::DetectorConfig {
 /// llm settings and environment overrides apply when that engine is selected.
 fn entity_detector() -> &'static dyn detector::EntityDetector {
     ENTITY_DETECTOR.get_or_init(|| {
-        let engine = detector_config().engine;
-        if engine != detector::Engine::Llm {
-            hlog!(LOG_INFO, "detector engine {} runs Tier 0 only in M1", engine.as_str());
-            return Box::new(detector::TieredDetector::new(engine));
+        let config = detector_config();
+        match config.engine {
+            detector::Engine::Ner => return Box::new(ner::NerDetector::new(config.ner.clone())),
+            detector::Engine::Tiered => {
+                return Box::new(detector::TieredDetector::new(Box::new(
+                    ner::NerDetector::new(config.ner.clone()),
+                )));
+            }
+            detector::Engine::Llm => {}
         }
 
         let mut cfg = llm::LlmConfig::from_sources(host_config().get("llm"), |k| std::env::var(k).ok());

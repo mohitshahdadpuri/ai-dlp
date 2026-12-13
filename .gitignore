@@ -8,6 +8,7 @@ node_modules/
 /aidlp-sanitizer/target
 /aidlp-sanitizer/dist
 /aidlp-sanitizer/.fastembed_cache
+/aidlp-sanitizer/models/gliner/
 /file-exchange-sample/host/target
 /file-exchange-sample/host/exchange
 /file-exchange-native/host/target
