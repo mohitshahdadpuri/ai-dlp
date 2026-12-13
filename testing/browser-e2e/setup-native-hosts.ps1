@@ -43,9 +43,13 @@ foreach ($required in @($SourceExe, $SourceConfig, $SourcePatterns, (Join-Path $
   }
 }
 
+# aidlp-host.json now ships detector.engine "tiered" (no Ollama needed), so
+# each test host pins the engine its cases were written for: the LLM host runs
+# the Ollama-specific cases (PRM-LLM-01..03, POL-LLM-01) on engine "llm"; the
+# regex-only host runs Tier 0 alone, as it did before the default changed.
 $hosts = @(
-  @{ Name = 'com.aidlp.e2e'; Folder = 'llm'; LlmEnabled = $true },
-  @{ Name = 'com.aidlp.e2e.regex'; Folder = 'regex-only'; LlmEnabled = $false }
+  @{ Name = 'com.aidlp.e2e'; Folder = 'llm'; LlmEnabled = $true; Engine = 'llm' },
+  @{ Name = 'com.aidlp.e2e.regex'; Folder = 'regex-only'; LlmEnabled = $false; Engine = 'regex' }
 )
 $keys = $hosts | ForEach-Object { Join-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts' $_.Name }
 $existing = $keys | Where-Object { Test-Path -LiteralPath $_ }
@@ -63,6 +67,11 @@ foreach ($hostSpec in $hosts) {
   Copy-Item -LiteralPath (Join-Path $AppRoot 'aidlp-sanitizer/models') -Destination $folder -Recurse -Force
   $config = Get-Content -LiteralPath $SourceConfig -Raw | ConvertFrom-Json
   $config.log.path = if ($hostSpec.LlmEnabled) { 'aidlp-host.log' } else { 'regex-host.log' }
+  if ($config.PSObject.Properties['detector']) {
+    $config.detector | Add-Member -NotePropertyName engine -NotePropertyValue $hostSpec.Engine -Force
+  } else {
+    $config | Add-Member -NotePropertyName detector -NotePropertyValue ([pscustomobject]@{ engine = $hostSpec.Engine }) -Force
+  }
   $config.llm.enabled = $hostSpec.LlmEnabled
   $config.llm.endpoint = $LlmEndpoint
   $config.llm.model = $Model
@@ -90,4 +99,4 @@ foreach ($hostSpec in $hosts) {
   Set-Content -LiteralPath (Join-Path $HostRoot 'ollama.json')
 
 Write-Output "Registered $($hosts.Count) temporary native hosts for extension $ExtensionId."
-Write-Output "LLM host: $Ollama Ollama at $LlmEndpoint ($Model); regex-only host: LLM disabled."
+Write-Output "LLM host (engine llm): $Ollama Ollama at $LlmEndpoint ($Model); regex-only host (engine regex): LLM disabled."

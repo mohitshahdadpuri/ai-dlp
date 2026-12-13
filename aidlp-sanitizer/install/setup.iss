@@ -66,6 +66,15 @@ Source: "{#DataDir}models\gliner\{#NerModelFile}"; DestDir: "{app}\models\gliner
 Source: "{#DataDir}models\gliner\tokenizer.json"; DestDir: "{app}\models\gliner"; Flags: ignoreversion
 Source: "{#DataDir}models\gliner\gliner_config.json"; DestDir: "{app}\models\gliner"; Flags: ignoreversion
 #endif
+; Tier 2 MiniLM, in the fastembed cache layout the host reads beside the exe.
+#ifdef MiniLmSnapshot
+Source: "{#MiniLmRef}"; DestDir: "{app}\.fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx\refs"; Flags: ignoreversion
+Source: "{#MiniLmSnapshot}\model.onnx"; DestDir: "{app}\.fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx\snapshots\{#MiniLmRevision}"; Flags: ignoreversion
+Source: "{#MiniLmSnapshot}\tokenizer.json"; DestDir: "{app}\.fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx\snapshots\{#MiniLmRevision}"; Flags: ignoreversion
+Source: "{#MiniLmSnapshot}\config.json"; DestDir: "{app}\.fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx\snapshots\{#MiniLmRevision}"; Flags: ignoreversion
+Source: "{#MiniLmSnapshot}\special_tokens_map.json"; DestDir: "{app}\.fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx\snapshots\{#MiniLmRevision}"; Flags: ignoreversion
+Source: "{#MiniLmSnapshot}\tokenizer_config.json"; DestDir: "{app}\.fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx\snapshots\{#MiniLmRevision}"; Flags: ignoreversion
+#endif
 
 [Registry]
 ; The value is the manifest path; Chrome reads that file to learn the exe and

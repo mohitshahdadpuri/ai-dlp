@@ -4181,6 +4181,47 @@ fn configured_llm() -> (bool, Box<dyn detector::EntityDetector>) {
     (cfg.enabled, Box::new(llm::LlmDetector::new(cfg)))
 }
 
+static MISSING_MODELS: OnceLock<Vec<&'static str>> = OnceLock::new();
+
+/// Local model tiers the configured engine expects but cannot find on disk:
+/// "gliner" (Tier 1 NER, tiered and ner) and "minilm" (Tier 2 context,
+/// tiered with detector.context.enabled). Checked once per host process with
+/// cheap file checks, and logged as a warning, because a missing model
+/// otherwise only shows up as a quiet `disabled` status on every prompt.
+fn missing_models() -> &'static [&'static str] {
+    MISSING_MODELS.get_or_init(|| {
+        let config = detector_config();
+        let engine = config.engine;
+        let mut missing = Vec::new();
+        if matches!(engine, detector::Engine::Tiered | detector::Engine::Ner) {
+            let dir = resolve_near_exe(&config.ner.model_dir);
+            let files = ner::missing_model_files(&dir);
+            if !files.is_empty() {
+                hlog!(
+                    LOG_WARN,
+                    "{} engine started WITHOUT the GLiNER model: missing {} in {} — Tier 1 NER is off and prompts get regex/checksum/keyword checks only. Place model_uint8.onnx, tokenizer.json and gliner_config.json there (or build with -IncludeNerModels).",
+                    engine.as_str(), files.join(", "), dir.display()
+                );
+                missing.push("gliner");
+            }
+        }
+        if engine == detector::Engine::Tiered && config.context.enabled {
+            if let Err(e) = context::local_minilm_snapshot() {
+                hlog!(
+                    LOG_WARN,
+                    "tiered engine started WITHOUT the MiniLM model — Tier 2 context scoring is off: {:#}. Place .fastembed_cache\\models--Qdrant--all-MiniLM-L6-v2-onnx beside the exe (or build with -IncludeNerModels).",
+                    e
+                );
+                missing.push("minilm");
+            }
+        }
+        if missing.is_empty() && engine != detector::Engine::Llm && engine != detector::Engine::Regex {
+            hlog!(LOG_INFO, "{} engine: local models found", engine.as_str());
+        }
+        missing
+    })
+}
+
 static HASH_SALT: OnceLock<String> = OnceLock::new();
 
 /// The salt for `replace` tokens, highest precedence first:
@@ -4275,6 +4316,9 @@ fn run_native_host() -> Result<()> {
     if let Some(p) = host_log_path() {
         hlog!(LOG_INFO, "logging to {}", p.display());
     }
+    hlog!(LOG_INFO, "detector engine {}", detector_config().engine.as_str());
+    // Warn now, not on the first prompt, when the engine's models are absent.
+    missing_models();
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -4369,6 +4413,9 @@ fn host_handle(
                 // an "unknown type" error on the first prompt.
                 "capabilities": ["sanitize", "scan_text", "image_ocr_v1"],
                 "maxTextBytes": MAX_TEXT_BYTES,
+                "engine": detector_config().engine.as_str(),
+                // Local model tiers the engine expects but could not find.
+                "missingModels": missing_models(),
             }),
         ),
 
@@ -4429,6 +4476,15 @@ fn host_handle(
             }
             reply["type"] = serde_json::json!("scan_text");
             reply["engine"] = serde_json::json!(detector_config().engine.as_str());
+            let missing = missing_models();
+            if !missing.is_empty() {
+                // Rides on `llm` so the extension keeps it with the history
+                // entry and the console can show a degraded-models note.
+                reply["missingModels"] = serde_json::json!(missing);
+                if reply["llm"].is_object() {
+                    reply["llm"]["missingModels"] = serde_json::json!(missing);
+                }
+            }
             reply["id"] = id;
             host_write_message(out, &reply)
         }

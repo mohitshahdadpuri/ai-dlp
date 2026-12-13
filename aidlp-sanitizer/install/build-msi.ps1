@@ -17,12 +17,13 @@
     .\build-msi.ps1 -Version 0.2.0
     .\build-msi.ps1 -SkipBuild            # binary is already current
     .\build-msi.ps1 -IncludeOcrModels     # +21 MB, only for the OCR subcommands
-    .\build-msi.ps1 -IncludeNerModels     # optional Tier 1 GLiNER model
+    .\build-msi.ps1 -IncludeNerModels     # optional Tier 1 GLiNER + Tier 2 MiniLM models
     # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0).
     # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
     # Ship onnx/model_uint8.onnx (349 MB, U8U8) for all x86 CPUs.
     # Place it directly in models\gliner with tokenizer.json and gliner_config.json.
     # model_int8.onnx and model_quantized.onnx are accepted but require VNNI for accuracy. model.onnx is also accepted.
+    # MiniLM comes from .fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx (crate dir or FASTEMBED_CACHE_DIR).
 #>
 [CmdletBinding()]
 param(
@@ -139,7 +140,36 @@ if ($IncludeOcrModels) {
     }
 }
 
+# The cached MiniLM snapshot (Tier 2 context model) that -IncludeNerModels also
+# bundles: refs\main plus snapshots\<revision>, the layout the host reads from
+# .fastembed_cache beside the exe. FASTEMBED_CACHE_DIR wins over the crate's
+# own .fastembed_cache (where 'cargo test' leaves it).
+function Find-MiniLmCache([string]$CrateDir) {
+    $name = 'models--Qdrant--all-MiniLM-L6-v2-onnx'
+    $files = 'model.onnx', 'tokenizer.json', 'config.json', 'special_tokens_map.json', 'tokenizer_config.json'
+    $roots = @()
+    if ($env:FASTEMBED_CACHE_DIR) { $roots += $env:FASTEMBED_CACHE_DIR }
+    $roots += (Join-Path $CrateDir '.fastembed_cache')
+    foreach ($root in $roots) {
+        $dir = Join-Path $root $name
+        $ref = Join-Path $dir 'refs\main'
+        if (-not (Test-Path -LiteralPath $ref -PathType Leaf)) { continue }
+        $revision = (Get-Content -LiteralPath $ref -Raw).Trim()
+        if ($revision -notmatch '^[0-9a-fA-F]{40}$') { continue }
+        $snapshot = Join-Path $dir "snapshots\$revision"
+        $absent = @($files | Where-Object { -not (Test-Path -LiteralPath (Join-Path $snapshot $_) -PathType Leaf) })
+        if ($absent.Count -eq 0) {
+            return [pscustomobject]@{
+                Name = $name; Ref = $ref; Revision = $revision; Snapshot = $snapshot; Files = $files
+            }
+        }
+    }
+    return $null
+}
+$miniLmMissing = 'MiniLM (Tier 2) cache not found. Run the host or cargo test once with network access to fill aidlp-sanitizer\.fastembed_cache, or set FASTEMBED_CACHE_DIR; tiered mode will run without Tier 2 until it is present.'
+
 $nerPayload = @()
+$miniLm = $null
 if ($IncludeNerModels) {
     $nerDir = Join-Path $crateRoot 'models\gliner'
     $nerModelNames = 'model_uint8.onnx', 'model_quantized.onnx', 'model_int8.onnx', 'model.onnx'
@@ -157,6 +187,8 @@ if ($IncludeNerModels) {
         Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
         Write-Warning "Download onnx/model_uint8.onnx (U8U8), tokenizer.json and gliner_config.json from https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
     }
+    $miniLm = Find-MiniLmCache $crateRoot
+    if (-not $miniLm) { Write-Warning $miniLmMissing }
 }
 
 $payloadWxs = Join-Path $objDir 'payload.wxs'
@@ -180,8 +212,38 @@ foreach ($f in ($payload + $nerPayload)) {
     [void]$sb.AppendLine('      </Component>')
 }
 
+if ($miniLm) {
+    # refs\main and snapshots\<revision>, the fastembed cache layout the host
+    # reads beside the exe.
+    $miniLmEntries = @(@{ Dir = 'MiniLmRefsDir'; Path = $miniLm.Ref }) +
+        @($miniLm.Files | ForEach-Object { @{ Dir = 'MiniLmSnapshotDir'; Path = (Join-Path $miniLm.Snapshot $_) } })
+    $m = 0
+    foreach ($entry in $miniLmEntries) {
+        $m++
+        $id = 'MiniLm' + $m + '_' + ((Split-Path -Leaf $entry.Path) -replace '[^A-Za-z0-9_]', '_')
+        $src = [System.Security.SecurityElement]::Escape($entry.Path)
+        [void]$sb.AppendLine("      <Component Id=`"$id`" Guid=`"*`" Directory=`"$($entry.Dir)`">")
+        [void]$sb.AppendLine("        <File Id=`"File_$id`" Source=`"$src`" KeyPath=`"yes`" />")
+        [void]$sb.AppendLine('      </Component>')
+    }
+}
+
 [void]$sb.AppendLine('    </ComponentGroup>')
 [void]$sb.AppendLine('  </Fragment>')
+if ($miniLm) {
+    [void]$sb.AppendLine('  <Fragment>')
+    [void]$sb.AppendLine('    <DirectoryRef Id="INSTALLFOLDER">')
+    [void]$sb.AppendLine('      <Directory Id="FastembedCacheDir" Name=".fastembed_cache">')
+    [void]$sb.AppendLine("        <Directory Id=`"MiniLmModelDir`" Name=`"$($miniLm.Name)`">")
+    [void]$sb.AppendLine('          <Directory Id="MiniLmRefsDir" Name="refs" />')
+    [void]$sb.AppendLine('          <Directory Id="MiniLmSnapshotsDir" Name="snapshots">')
+    [void]$sb.AppendLine("            <Directory Id=`"MiniLmSnapshotDir`" Name=`"$($miniLm.Revision)`" />")
+    [void]$sb.AppendLine('          </Directory>')
+    [void]$sb.AppendLine('        </Directory>')
+    [void]$sb.AppendLine('      </Directory>')
+    [void]$sb.AppendLine('    </DirectoryRef>')
+    [void]$sb.AppendLine('  </Fragment>')
+}
 [void]$sb.AppendLine('</Wix>')
 [System.IO.File]::WriteAllText($payloadWxs, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 
