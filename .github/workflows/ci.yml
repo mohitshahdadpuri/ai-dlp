@@ -3,7 +3,9 @@ name: CI
 # Runs every test suite the repo already has, on every pull request (and on
 # demand from the Actions tab). There is no separate run on main: the branch
 # rule on main requires each PR to be up to date with main and green before it
-# merges, so a run after the merge would test the same code again. The Rust native host is the part that ships to Windows PCs,
+# merges, so a run after the merge would test the same code again. A PR that
+# only changes documentation skips the suites (see the `changes` job). The Rust
+# native host is the part that ships to Windows PCs,
 # so it is built and tested on a Windows runner; the JavaScript suites
 # (server and extension) are plain Node and run on Linux.
 
@@ -21,8 +23,53 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Decides whether the test suites need to run. A pull request that only
+  # touches documentation (Markdown files anywhere, or anything under docs/)
+  # skips them. The three suite jobs still report: a job skipped by its `if`
+  # counts as passed for the branch rule on main, so a docs-only PR stays
+  # mergeable without running anything. Anything else (code, scripts, demo
+  # data, test fixtures, this workflow) runs every suite. A manual run always
+  # runs everything, and so does any doubt: if this job cannot tell, or fails,
+  # the suites run.
+  changes:
+    name: Detect docs-only change
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          # The PR's merge commit and its first parent (the tip of the base
+          # branch), so the diff is exactly what the PR would change.
+          fetch-depth: 2
+
+      - id: diff
+        name: List changed files
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          code=true
+          if [ "$EVENT" = "pull_request" ] && git rev-parse -q --verify HEAD^2 >/dev/null \
+              && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ]; then
+            code=false
+            while IFS= read -r f; do
+              case "$f" in
+                docs/*|*.md) echo "docs: $f" ;;
+                *) echo "code: $f"; code=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" = true ]; then echo "Running every suite."; else echo "Docs-only change: suites skipped."; fi
+
   native-host:
     name: Native host (Windows)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     runs-on: windows-latest
     defaults:
       run:
@@ -79,6 +126,8 @@ jobs:
 
   server:
     name: Policy server (Node)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -101,6 +150,8 @@ jobs:
 
   extension:
     name: Extension (Node)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     defaults:
       run:
