@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Back-end smoke run for TEST-CASES.md: checks the server, the native host and
- * ClamAV directly, with the same messages the extension sends, so a failure in
+ * Back-end smoke run for TEST-CASES.md: checks the server and the native host
+ * directly, with the same messages the extension sends, so a failure in
  * the browser cases can be narrowed to "back end" or "extension" in a minute.
  *
  *   node testing/verify.js [--server http://127.0.0.1:3000] [--exe path\to\AIDLPAssist.exe]
@@ -101,8 +101,8 @@ async function serverUpload(file, name) {
   let health = null;
   try { health = await (await fetch(`${SERVER}/health`)).json(); } catch (e) { /* reported below */ }
   check('ENV-01', `server answers /health at ${SERVER}`, health && health.status === 'OK');
-  check('ENV-02', 'server has a usable virus scanner (clamd preferred)',
-    health && health.scanner && health.scanner.available, JSON.stringify(health && health.scanner));
+  check('ENV-02', 'server reports no content scanner (it checks names only)',
+    health && health.scanner && health.scanner.available === false, JSON.stringify(health && health.scanner));
   const pol = await (await fetch(`${SERVER}/api/policies`)).json().catch(() => null);
   const policies = (pol && pol.policies) || [];
   check('ENV-03', `server returns policies (version ${pol && pol.version}, ${policies.length} policies)`, policies.length > 0);
@@ -179,10 +179,10 @@ async function serverUpload(file, name) {
   }
 
   // ---- files through the server -------------------------------------------
-  section('File scanning (DLP server, ClamAV)');
+  section('File uploads (DLP server, name check only)');
   const up = [
-    ['API-01', 'clean-notes.txt', 'clean file accepted and scanned', (r) => r.status === 200 && r.body.scanned === true && r.body.danger === false],
-    ['API-02', 'customer-pii.txt', 'server does not redact PII; file is AV-clean and accepted', (r) => r.status === 200 && r.body.danger === false],
+    ['API-01', 'clean-notes.txt', 'allowed name accepted, reported as not scanned', (r) => r.status === 200 && r.body.scanned === false && r.body.danger === false],
+    ['API-02', 'customer-pii.txt', 'server does not read contents; accepted as not scanned', (r) => r.status === 200 && r.body.scanned === false],
     ['API-03', 'installer.exe', 'blocked extension -> 400 blocked-extension', (r) => r.status === 400 && r.body.reason === 'blocked-extension'],
     ['API-04', 'cleanup.ps1', 'script host -> 400 blocked-extension', (r) => r.status === 400 && r.body.reason === 'blocked-extension'],
     ['API-05', 'app-script.js', 'source file allowed on purpose', (r) => r.status === 200],
@@ -192,28 +192,6 @@ async function serverUpload(file, name) {
     const r = await serverUpload(path.join(FIX, name));
     check(id, `${label}  [HTTP ${r.status} ${r.body.reason || (r.body.scan && r.body.scan.reason) || r.body.message || ''}]`, ok(r), JSON.stringify(r.body));
   }
-  {
-    // EICAR built in memory: on disk Defender would remove it first.
-    const eicar = 'X5O!P%@AP[4' + String.fromCharCode(92) + 'PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
-    const fd = new FormData();
-    fd.append('file', new Blob([eicar]), 'eicar.txt');
-    const r = await fetch(`${SERVER}/api/file`, { method: 'POST', body: fd });
-    const b = await r.json().catch(() => ({}));
-    check('API-07', `EICAR -> 400 virus (reason ${b.reason})`, r.status === 400 && b.danger === true, JSON.stringify(b));
-  }
-
-  // Server-side cleanup of files this run left in uploads/.
-  const uploads = path.join(ROOT, 'ai-dlp-server', 'uploads');
-  if (fs.existsSync(uploads)) {
-    const ours = new Set(['clean-notes.txt', 'customer-pii.txt', 'app-script.js']);
-    for (const f of fs.readdirSync(uploads)) {
-      const m = /^\d+-(.+)$/.exec(f);
-      if (m && ours.has(m[1]) && Date.now() - fs.statSync(path.join(uploads, f)).mtimeMs < 10 * 60 * 1000) {
-        fs.unlinkSync(path.join(uploads, f));
-      }
-    }
-  }
-
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

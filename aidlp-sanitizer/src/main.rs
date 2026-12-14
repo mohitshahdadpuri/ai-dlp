@@ -613,8 +613,8 @@ fn classify_text_for_host(text: &str) -> Option<(String, f32)> {
 // regex, using "filePath" instead of "pattern":
 //
 //   {
-//     "label": "KeywordTest",
-//     "filePath": "C:\\Users\\hitesh.batreja\\Desktop\\keywordTest.txt",
+//     "label": "ProjectCodenames",
+//     "filePath": "C:\\path\\to\\keywords.txt",
 //     "CaseSensitive": "true",
 //     "MinimumWordMatchCount": 5
 //   }

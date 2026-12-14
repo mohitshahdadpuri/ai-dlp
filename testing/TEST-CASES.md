@@ -1,8 +1,8 @@
 # AI DLP — end-to-end dev test cases
 
 Covers the `ai-dlp-capture` extension, the local
-native host `AIDLPAssist.exe` (`com.aidlp.regex_ocr`), the `ai-dlp-server` API
-and ClamAV. Every **Expected** result was checked against the real host and
+native host `AIDLPAssist.exe` (`com.aidlp.regex_ocr`), the `ai-dlp-server` API.
+Every **Expected** result was checked against the real host and
 server by `testing/verify.js`, except the browser-only behaviour
 (pills, console, popup), which comes from the code and still needs your eyes.
 
@@ -17,8 +17,7 @@ first: if that passes, the problem is in the extension, not the back end.
 
 | Component | How to check | Start it if it is not |
 | --- | --- | --- |
-| ClamAV daemon | `"%LOCALAPPDATA%\ClamAV\clamd.log"` ends with `Self checking every 600 seconds` | `"%LOCALAPPDATA%\ClamAV\clamd.exe" --config-file="%LOCALAPPDATA%\ClamAV\clamd.conf"` (start it **before** the server) |
-| DLP server | http://127.0.0.1:3000/health → `"status":"OK"`, `"scanner":{"available":true,"kind":"clamd"}` | `cd ai-dlp-server && node server.js` |
+| DLP server | http://127.0.0.1:3000/health → `"status":"OK"` and `"scanner":{"available":false,...}` (the server checks file names only) | `cd ai-dlp-server && node server.js` |
 | Native host | Chrome starts it on demand. Registry key `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.aidlp.regex_ocr` points at `aidlp-sanitizer\target\release\com.aidlp.regex_ocr.json` | `aidlp-sanitizer\install\install-windows.ps1 -ExtensionId cmhgjnhpgnphoaocgmaknbbjmcehbjme,bbaobfolcplfehhmbkhnpfabkaojdobg` |
 
 ### 0.2 One-time browser setup
@@ -57,7 +56,7 @@ you to fix; **warn** sends the text unchanged and tells you.
 
 | ID | Command | Expected |
 | --- | --- | --- |
-| AUTO-01 | `node testing/verify.js` | `36 passed, 0 failed`. It checks the server, the host's prompt scanning, file sanitizing in all four modes, and ClamAV, using the same messages the extension sends |
+| AUTO-01 | `node testing/verify.js` | `0 failed`. It checks the server, the host's prompt scanning, file sanitizing in all four modes and the server's file-name check, using the same messages the extension sends |
 | AUTO-02 | `node ai-dlp-capture/test/host-text-e2e.js` | `all checks passed`, ending with "the host log contains neither the prompt nor any matched value" |
 | AUTO-03 | `cd ai-dlp-capture && npm run test:ui` | `56 passed, 0 failed` |
 | AUTO-04 | `cd ai-dlp-capture && node test/native-host-test.js && node test/native-text-test.js` | 41 + 25 passed, 0 failed |
@@ -70,7 +69,7 @@ you to fix; **warn** sends the text unchanged and tells you.
 
 | ID | Steps | Expected |
 | --- | --- | --- |
-| POP-01 | Popup → **DLP server** field → **Test connection** | `Connected`. With clamd stopped it says `Connected — but no virus scanner` |
+| POP-01 | Popup → **DLP server** field → **Test connection** | `Connected — but no virus scanner`. The server checks upload names only; file contents are scanned by the local host |
 | POP-02 | Type `not a url` in the server field and leave it | `Not a valid http(s) URL`; the old value stays in force |
 | POP-03 | Set `http://localhost:3999` → Test connection | `Cannot reach it: …`. Set it back to `http://localhost:3000` |
 | POP-04 | **Local host** section → **Recheck host** | Status `connected`; detail line `com.aidlp.regex_ocr answered — modes: mask, label, hash, remove`, and `max 500 MB` |
@@ -112,15 +111,14 @@ Popup → **Scan files with** → **DLP server (API)**. Attach files with ChatGP
 
 | ID | Steps | Expected |
 | --- | --- | --- |
-| API-01 | Attach `clean-notes.txt` | Short pause, then the file appears in the composer. The server log prints `scanned=true, danger=false, reason=clean` |
-| API-02 | Attach `customer-pii.txt` | **Uploaded as-is.** The server engine checks for viruses only and does not redact PII. That is the main difference from §5 |
+| API-01 | Attach `clean-notes.txt` | Treated as an unscannable file: the server checks the name only and answers `scanned: false`, so the `onUnscannable` setting decides (default: `Uploaded without a scan (no-content-scan)`) |
+| API-02 | Attach `customer-pii.txt` | **Uploaded as-is**, the same as API-01. The server engine does not read file contents. That is the main difference from §5 |
 | API-03 | Attach `installer.exe` | Never appears. Pill `Upload blocked: installer.exe — file type not allowed (Malicious file upload)`. The extension stops it by name before anything is uploaded |
 | API-04 | Attach `cleanup.ps1` | Blocked the same way |
 | API-05 | Attach `app-script.js` | Accepted: source files are allowed on purpose |
 | API-06 | **Drag and drop** `installer.exe` onto the chat | Nothing attaches **and ChatGPT's "drop files here" overlay closes** |
-| API-07 | EICAR: `python testing/make-fixtures.py --eicar` → attach `fixtures/eicar.txt` | Windows Defender will probably remove the file as it is written. If it survives, the upload is blocked with `Upload blocked: eicar.txt — not sent`. `verify.js` API-07 covers the server side without a file: HTTP 400, reason `blocked-by-os-av` |
 | API-08 | Attach `large-25mb.txt` | **Known issue K-1**: the server answers HTTP 500 instead of a clear "too large" error, the extension counts the scan as failed, and with the default fail-open setting the file goes in with `Uploaded without a scan (…)` |
-| API-09 | Paste a screenshot (Win+Shift+S, then Ctrl+V in the composer) | Held, scanned by the server and handed back. An image is AV-clean, so it attaches |
+| API-09 | Paste a screenshot (Win+Shift+S, then Ctrl+V in the composer) | Held, name-checked by the server and handed back as unscanned, so `onUnscannable` decides |
 
 ---
 
@@ -204,7 +202,6 @@ mode **mask**, "When an upload contains sensitive data" **upload the sanitized c
 | FAIL-03 | Server still down, engine Local host, attach `customer-pii.txt` | Still sanitized: the local engine does not need the server |
 | FAIL-04 | Restart the server. Popup → **Native messaging host name** → `com.aidlp.missing` → type `my PAN is ABCPE1234F` → Enter | The scan fails and fail-open sends it: `Sent without a completed scan (scan-failed)`. DevTools Network shows **no** request carrying the prompt. **Set the name back to `com.aidlp.regex_ocr`** |
 | FAIL-05 | Same broken host name, engine Local host, attach `customer-pii.txt` | Upload is unscanned (fail-open), and the file is **not** silently sent to the server instead |
-| FAIL-06 | Stop clamd (close its window or end `clamd.exe` in Task Manager) → engine API → attach `clean-notes.txt` | Server logs `ClamAV exited with 2 — treating as unscanned`; the upload goes in `Uploaded without a scan (clamscan-error)`. Start clamd again |
 | FAIL-07 | Rename `aidlp-sanitizer\target\release\patterns.json` to `.bak` → close all Chrome windows → reopen → PRM-03 | The host fails the scan (look in `aidlp-host.log`); fail-open decides. **Rename it back** and restart Chrome |
 
 ---
@@ -246,9 +243,6 @@ the site's console and note what it prints.
 | SAN-01 | Its popup → pick `customer-pii.txt` → sanitize | `sanitized-customer-pii.txt` saved with masked values |
 | SAN-02 | Same with `screenshot.png` | Refused with the "Cannot safely sanitize" message, not a silent copy |
 
-(`aidlp-file-scanner` needs its own host, `com.aidlp.dlp.scanner`, which is not
-registered on this machine. Set it up from `SETUP.md` §7 before testing it.)
-
 ---
 
 ## 12. Cleanup after a run
@@ -268,10 +262,9 @@ registered on this machine. Set it up from `SETUP.md` §7 before testing it.)
 | --- | --- | --- |
 | K-1 | An upload over the server's 20 MB limit returns a bare HTTP 500 (the multer limit error is not handled). The extension then fails open and uploads the file unscanned. It should be a 413 with a clear reason, and arguably fail closed | `ai-dlp-server/server.js` upload limits (line ~337) and `/api/file` |
 | K-2 | The extension's server-path cap `MAX_FILE_BYTES` is 1000 MB, but the server accepts 20 MB, so files from 20 MB to 1000 MB are uploaded only to be refused. The README still says 10 MB | `ai-dlp-capture/content.js:50` |
-| K-3 | `npm test` fails: `capture-test.js` has 2 failures expecting the old 10 MB cap; `api-base-test.js` has 2 expecting the old default server URL; `replace-action-test.js` crashes because it looks for `../server` (now `ai-dlp-server`). All three predate this branch's changes | `ai-dlp-capture/test/` |
+| K-3 | `api-base-test.js` expects the old default server URL and fails on `importScripts` (fixed in the CI change). `replace-action-test.js` was removed along with `/api/text` | `ai-dlp-capture/test/` |
 | K-4 | The README says the popup gains an admin-token field when the server needs one; this branch's popup has none (the worker only reads `aidlp_admin_token` from storage) | `ai-dlp-capture/popup.html` / `popup.js` |
 | K-5 | The Aadhaar test value starts with a digit in 2–9 and passes the Verhoeff checksum. Use the shipped patterns file to exercise checksum validation | `aidlp-sanitizer/target/release/patterns.json` |
-| K-6 | `SETUP-CLAMAV.md`, referenced by the server's startup message and the README, does not exist | `ai-dlp-server/` |
-| K-7 | clamd and the server run only while their console windows are open; nothing starts them after a reboot | local setup |
+| K-7 | The server runs only while its console window is open; nothing starts it after a reboot | local setup |
 | K-8 | **Fixed.** ~~Clicking Send with a redactable value sends the cleaned prompt straight away~~, with no second press to review it (Enter correctly holds). One press fires pointerdown, mousedown and click; the gate drops the extras only while a scan is still running. The local host answers in milliseconds, so the gate has finished before `click` arrives, and `click` opens a new gate on the cleaned text and sends it. No value leaked; the review step was skipped. Fixed by gating once per physical press (`pressGatedAt` in `onSendPointer`); covered by `capture-test.js` "late click" cases and browser run PRM-12b | `ai-dlp-capture/content.js` `onSendPointer` / `gateSubmit` (~line 424) |
 | K-9 | **`block` can edit the prompt like `redact`.** After every scan the worker sends `REDACT_TEXT` with the host's `removedValues`, and those include block values. So a blocked card number is sometimes deleted from the box, and the second Enter then sends the rest ("card  exp 12/29"). The README says block leaves the text for the user to fix. It is timing-dependent: browser run PRM-06b failed once in three runs. No value leaks (PRM-06a, PRM-11 pass) | `ai-dlp-capture/background.js:514` |

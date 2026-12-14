@@ -1,6 +1,6 @@
 # AI DLP POC — API server
 
-Stub PII/AV endpoint the `ai-dlp-capture` extension talks to.
+Policy and audit server the `ai-dlp-capture` extension talks to.
 
 ```bash
 npm install
@@ -15,8 +15,7 @@ The server does not read `.env` itself; export the variables or let your host
 
 | Endpoint | Does |
 | --- | --- |
-| `POST /api/text` | **Admin; disabled on Vercel (404).** No longer called by the extension: prompt text is scanned on the endpoint by the local host (`scan_text`), so it never reaches this server. Kept as an admin diagnostic and for `test/replace-action-test.js`; do not point new clients at it |
-| `POST /api/file` | Saves the upload, virus-scans it, deletes + rejects it if flagged |
+| `POST /api/file` | Checks the file name against the blocked-type list and rejects a match; keeps no copy and never reports the contents as scanned (see File uploads) |
 | `GET /health` | Liveness. No auth |
 | `POST /api/admin/login` | `{ username, password }` → sets an `HttpOnly; SameSite=Strict` session cookie (`Secure` over HTTPS) and returns `{ token, user, expiresAt, adminTokenRequired: true }`. 401 on bad credentials, 429 + `Retry-After` after 5 failures per IP in 15 min, 503 until the admin env vars are set |
 | `GET /api/admin/verify` | `{ authenticated, user, expiresAt, configured, adminTokenRequired }` for the cookie or `x-aidlp-admin-token` |
@@ -44,10 +43,10 @@ in **Project Settings → Environment Variables** (Production and Preview):
 | `AIDLP_SESSION_SECRET` | a separate random value, e.g. `openssl rand -hex 32` |
 
 Without all three the console's sign-in and every admin API answer 503 (fail
-closed); the endpoint routes keep working. `/api/text` is disabled on Vercel.
+closed); the endpoint routes keep working.
 
 After deploying, open the deployment URL to reach `/admin/`. Check
-`/health` for API and scanner status.
+`/health` for API status.
 
 Vercel uses temporary per-instance storage for uploads, history, and policy
 changes. Admin sessions are signed with `AIDLP_SESSION_SECRET` and expire after
@@ -55,8 +54,7 @@ changes. Admin sessions are signed with `AIDLP_SESSION_SECRET` and expire after
 instance that handled it and clears the cookie; the revocation list and the
 login rate limiter are per instance, so on a multi-instance deploy rotate
 `AIDLP_SESSION_SECRET` to end every session at once. This setup is for demos with sample data. For
-durable DLP records and ClamAV scanning, run Express on a host with persistent
-storage and a configured scanner.
+durable DLP records, run Express on a host with persistent storage.
 
 ## Admin console
 
@@ -107,84 +105,18 @@ npm run test:e2e        # browser tests (Playwright + Chromium; set PLAYWRIGHT_B
 npm ci --omit=dev       # production install, without the test tooling
 ```
 
-## Virus scanning (ClamAV)
+## File uploads
 
-`/api/file` shells out to `clamscan`, located in this order:
+`POST /api/file` checks the file **name** against the blocked-type list
+(`.exe`, `.msi`, `.ps1` and other things that run on a double-click; override
+with `AIDLP_BLOCKED_EXT`) and rejects a match with HTTP 400 while `pol-malware`
+is set to block. It does not read or keep the bytes: the upload is held in
+memory for the check and dropped, and the answer always says `scanned: false`,
+so the extension treats it as unscanned and its `onUnscannable` setting
+decides.
 
-1. `CLAMSCAN_PATH`, if set — wins over everything.
-2. Auto-detect: `%LOCALAPPDATA%\ClamAV\clamscan.exe`, then
-   `C:\Program Files\ClamAV\clamscan.exe`, then the `(x86)` variant.
-3. Bare `clamscan`, i.e. a normal `PATH` lookup (POSIX).
-
-The startup banner reports which one it found, so you don't have to upload a file
-to find out:
-
-```
-Virus scanning: C:\Users\<you>\AppData\Local\ClamAV\clamscan.exe (auto-detected)
-```
-
-Auto-detection exists because env vars are read **at process start**: a
-user-scope variable (or a `PATH` edit) only reaches processes launched *after* it
-was set, and restarting `node` inside an already-open terminal is not enough —
-that terminal still holds the old environment block. Open a new terminal, or pass
-it inline: `CLAMSCAN_PATH=... node server.js`.
-
-### Installing ClamAV without admin rights
-
-The official portable zip needs no installer and no elevation:
-
-1. Grab `clamav-<version>.win.x64.zip` from
-   [github.com/Cisco-Talos/clamav/releases](https://github.com/Cisco-Talos/clamav/releases).
-2. Extract the inner `clamav-<version>.win.x64/` folder to `%LOCALAPPDATA%\ClamAV`.
-3. The zip ships **no virus signatures** — fetch them yourself. Create
-   `%LOCALAPPDATA%\ClamAV\freshclam.conf` (ASCII, **no BOM** — a UTF-8 BOM makes
-   freshclam fail with `Unknown option`):
-
-   ```
-   DatabaseDirectory "C:\Users\<you>\AppData\Local\ClamAV\database"
-   CVDCertsDirectory "C:\Users\<you>\AppData\Local\ClamAV\certs"
-   DatabaseMirror database.clamav.net
-   CompressLocalDatabase no
-   ```
-
-4. `mkdir %LOCALAPPDATA%\ClamAV\database`, then
-   `freshclam.exe --config-file=%LOCALAPPDATA%\ClamAV\freshclam.conf`
-   (~110 MB: `main.cvd`, `daily.cvd`, `bytecode.cvd`).
-
-This build's default database directory is install-relative
-(`<install>\database`), so `clamscan` needs no `--database` flag. Re-run
-`freshclam` periodically to refresh signatures.
-
-### Scanner-unavailable policy
-
-`scanFile()` never throws and never hangs — a missing binary, a spawn failure, a
-non-0/1 exit code or a >30s scan all resolve to `{ scanned: false }`. The
-response includes `scan`, so `scanned: false` reads as **"not checked"**, not
-"clean".
-
-`FAIL_CLOSED_WHEN_SCANNER_MISSING` (top of `server.js`) decides what happens
-then. It defaults to `false` — **fail open**, so the POC still demos on a box
-without ClamAV. Real DLP should flip this to `true`.
-
-Independently of ClamAV, any upload whose path ends in `exe` is rejected — that's
-the POC's demo hook, not a real policy.
-
-### Testing detection
-
-EICAR is the standard test file, but **Windows Defender blocks it before ClamAV
-can open it**: ClamAV logs `Can't open file …: 225` (Win32
-`ERROR_VIRUS_INFECTED`) and exits 2. The server recognises 225/226 and rejects
-the upload with HTTP 400 + `scan.reason: "blocked-by-os-av"`, so an EICAR
-upload does prove the rejection path, just not ClamAV's own detection.
-
-To exercise ClamAV itself, use a custom signature on a harmless file:
-
-```powershell
-# md5:filesize:name  →  drop into <install>\database\*.hdb
-"$((Get-FileHash test.bin -Algorithm MD5).Hash.ToLower()):$((Get-Item test.bin).Length):POC.TestSignature" |
-  Set-Content "$env:LOCALAPPDATA\ClamAV\database\poc-test.hdb" -Encoding ascii
-```
-
-`clamscan` then exits 1 with `POC.TestSignature.UNOFFICIAL FOUND`, and
-`/api/file` returns HTTP 400 + `scan.reason: "virus-found"`. Delete the `.hdb`
-when you're done.
+File **contents** are scanned on the device by the local host
+(`aidlp-sanitizer`), which returns a cleaned copy instead of a yes/no verdict.
+The earlier ClamAV path was removed: it never ran on the hosted demo, and on a
+self-hosted box it added a 100+ MB signature install for a check the local host
+does better.

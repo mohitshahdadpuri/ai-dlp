@@ -25,7 +25,7 @@ async function startServer(env = {}, { logDir } = {}) {
     cwd: SERVER_DIR,
     env: {
       ...process.env,
-      PORT: String(port), HOST: '127.0.0.1', AIDLP_LOG_DIR: dir, AIDLP_SCAN_MODE: 'off',
+      PORT: String(port), HOST: '127.0.0.1', AIDLP_LOG_DIR: dir,
       AIDLP_ADMIN_USER: 'admin', AIDLP_ADMIN_PASS: 'secret-pass-42',
       AIDLP_SESSION_SECRET: SESSION_SECRET, AIDLP_ADMIN_TOKEN: '',
       ...env

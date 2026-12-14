@@ -1782,73 +1782,16 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
     } else {
       const srv = fs.readFileSync(serverPath, 'utf8');
 
-      check('server: detectors are mapped to policies',
-        /function indexDetectors/.test(srv) && /detectorIndex/.test(srv));
-      check('server: the index is rebuilt when a policy changes',
-        /changed[\s\S]{0,300}indexDetectors\(\)/.test(srv));
-
-      // Status AND action both have to be consulted: a policy left active but
-      // switched to 'allow' must stop removing things too.
-      const disp = (srv.match(/function dispositionFor[\s\S]*?\n\}/) || [''])[0];
-      check('server: disposition consults policy status',
-        /status !== 'active'/.test(disp), disp ? '' : 'dispositionFor not found');
-      check('server: disposition consults policy action',
-        /'warn'/.test(disp) && /REMOVING_ACTIONS/.test(disp));
-
-      // An unmapped detector must fail closed. Silently allowing a value
-      // because nobody wrote a policy for it is the wrong default.
-      check('server: an unmapped detector still redacts',
-        /if \(!policy\) return \{ disposition: 'remove'/.test(disp));
-
-      // redactText must split on disposition before cutting anything.
-      check('server: only policy-approved matches are removed',
-        /function redactText[\s\S]{0,900}dispositionFor\(m\.pattern\)/.test(srv) &&
-        /mergeMatches\(acting\)/.test(srv));
-
-      // ---- detectors loaded from JSON ----
-      const patternsPath = path.join(serverDir, 'patterns.json');
-      check('server: patterns live in patterns.json', fs.existsSync(patternsPath));
-      if (fs.existsSync(patternsPath)) {
-        let defs = null;
-        try { defs = JSON.parse(fs.readFileSync(patternsPath, 'utf8')).patterns; } catch (_) {}
-        check('patterns.json parses and has patterns', !!defs && Object.keys(defs).length > 0);
-        if (defs) {
-          const bad = Object.entries(defs).filter(([, d]) => {
-            try { new RegExp(d.regex, d.flags || ''); return false; } catch (_) { return true; }
-          }).map(([n]) => n);
-          check('every pattern in patterns.json compiles', bad.length === 0, bad.join(', '));
-          const noLabel = Object.entries(defs).filter(([, d]) => !d.placeholder).map(([n]) => n);
-          // Without a label the 'replace' token falls back to the raw detector
-          // name, which leaks the detector taxonomy into user-visible prompts.
-          check('every pattern has a placeholder label', noLabel.length === 0, noLabel.join(', '));
-        }
-      }
-      // Detecting nothing while reporting every prompt clean is the worst
-      // possible failure for a DLP tool, so a bad patterns file must be fatal.
-      check('server: an unreadable patterns file is fatal',
-        /FATAL: cannot read patterns/.test(srv) && /process\.exit\(1\)/.test(srv));
-      // ...but one bad regex should cost that detector, not all of them.
-      check('server: one bad regex only skips that detector',
-        /is not a valid regex[\s\S]{0,80}skipped/.test(srv));
+      // Prompt text is scanned on the device by the local host; the server
+      // never receives it, so it has no text endpoint and no regex engine.
+      check('server: no /api/text endpoint', !/app\.post\('\/api\/text'/.test(srv));
+      check('server: never writes prompts to text.log', !/text\.log/.test(srv));
+      check('server: no server-side patterns file',
+        !fs.existsSync(path.join(serverDir, 'patterns.json')));
 
       // ---- the replace action ----
       check('server: replace is an accepted action',
         /EDITABLE_ACTION = new Set\(\[[^\]]*'replace'/.test(srv));
-      check('server: replace has its own disposition',
-        /disposition: 'replace'/.test(srv));
-      // A random token per occurrence would stop the model seeing that two
-      // mentions refer to the same person.
-      check('server: replacement tokens are a deterministic hash',
-        /createHash\('sha256'\)/.test(srv) && /HASH_SALT/.test(srv));
-      // An unsalted short digest of an email is reversible with a word list.
-      check('server: warns when no hash salt is configured',
-        /AIDLP_HASH_SALT set/.test(srv));
-      // mergeMatches only compares against the previous span, so unsorted
-      // input silently swallows spans into whatever preceded them.
-      check('server: matches are sorted before merging',
-        /\.sort\(\(a, b\) => a\.start - b\.start/.test(srv));
-      check('server: removal wins over replacement on overlap',
-        /removal wins outright/.test(srv));
 
       const policySrc = POLICY_SRC;
       check('policy: replace is in the action vocabulary',
@@ -1874,34 +1817,16 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       // File blocking is a detector of pol-malware and must be gated the same way.
       check('server: file blocking gated on pol-malware',
         /function policyBlocks/.test(srv) &&
-        /policyBlocks\('pol-malware'\)/.test(srv));
-      check('server: extension blocklist respects the policy',
-        /if \(badExt\)[\s\S]{0,200}if \(enforcing\)/.test(srv));
-      check('server: virus verdict respects the policy',
-        /if \(scan\.danger && enforcing\)/.test(srv));
+        /badExt && policyBlocks\('pol-malware'\)/.test(srv));
 
-      // A file that policy says not to block is still not worth keeping.
-      check('server: an unblocked dangerous file is discarded',
-        /scan\.danger && !enforcing[\s\S]{0,200}unlink/.test(srv));
-
-      // clamscan reloads the entire signature database on every invocation —
-      // tens of seconds per upload. The daemon client has to be preferred, or
-      // the scan path is unusable in front of a waiting user.
-      check('server: prefers the clamd daemon client',
-        /findBinary\('clamdscan'\)/.test(srv) && /SCAN_MODE/.test(srv));
-      check('server: the two clients get different arguments',
-        /function scanArgsFor/.test(srv) && /'--stdout'/.test(srv) && /'--no-summary'/.test(srv));
-      // Forcing clamd must not silently fall back to the slow scanner.
-      check('server: mode=clamd does not downgrade',
-        /no silent downgrade/.test(srv));
-      // A deliberate off switch and a missing install are different facts.
-      check('server: disabled scanning is labelled distinctly',
-        /'scanning-disabled'/.test(srv));
-
-      // An audit has to distinguish "nothing matched" from "matched, but a
-      // disabled policy let it through".
-      check('server: policy-allowed matches are reported, not swallowed',
-        /allowedByPolicy/.test(srv) && /Allowed by policy/.test(srv));
+      // The server checks names only. It must never report an upload as a
+      // clean scan, and it keeps no copy of the bytes.
+      check('server: no ClamAV path',
+        !/clamscan|clamdscan|CLAMSCAN_PATH|child_process/.test(srv));
+      check('server: an upload is never reported as scanned',
+        /scanned: false/.test(srv) && !/scanned: true/.test(srv));
+      check('server: uploads are not written to disk',
+        /multer\.memoryStorage\(\)/.test(srv) && !/diskStorage/.test(srv));
     }
   }
 

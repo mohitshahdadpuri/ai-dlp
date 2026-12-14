@@ -37,13 +37,10 @@ different machines.
 
 ```
 server/                  ← the Node API. Runs on a host, `npm start`.
-  server.js                the whole API: /api/text, /api/file, /api/policies, /api/history, /health
+  server.js                the whole API: /api/file (name check), /api/policies, /api/history, /health
   package.json             express + multer
   package-lock.json
-  patterns.json            detector regexes — edit here, restart the API
-  SETUP-CLAMAV.md          installing the virus scanner (start here for Windows)
   logs/                    created at run time — history.json, policy-overrides.json
-  uploads/                 created at run time — scanned files that passed
 
 extension/               ← load unpacked in Chrome (chrome://extensions → Load unpacked)
   manifest.json            MV3 manifest; declares the content scripts and the toolbar popup
@@ -95,8 +92,8 @@ two can be loaded at once. Start at its README, not at its code.
 The two are wired together by the **DLP server** field in the toolbar popup,
 which points the extension at wherever `server/server.js` is listening. It is
 stored per-browser, so one build serves every environment. `Test connection`
-probes `/health` without saving, and reports separately when a server answers
-but has no virus scanner.
+probes `/health` without saving. The server checks upload names only, so it
+always reports that it has no virus scanner.
 
 `DEFAULT_API_BASE_URL` in `extension/background.js` is only the value a fresh
 install uses until someone changes it. A malformed stored value falls back to
@@ -131,7 +128,6 @@ Environment variables the server reads:
 | Variable | Effect |
 | --- | --- |
 | `PORT` / `HOST` | where to listen (defaults `3000` / `0.0.0.0`) |
-| `CLAMSCAN_PATH` | explicit path to `clamscan`; otherwise auto-detected, then PATH |
 | `AIDLP_BLOCKED_EXT` | comma-separated override for the extension blocklist |
 | `AIDLP_ADMIN_USER` / `AIDLP_ADMIN_PASS` | **required** admin console sign-in; the server fails closed (admin routes answer 503) until set |
 | `AIDLP_SESSION_SECRET` | **required** separate random secret that signs admin sessions (`openssl rand -hex 32`) |
@@ -208,22 +204,10 @@ page and closes the console.
 
 ## Detectors
 
-Patterns live in `server/patterns.json`, not in code:
-
-```json
-"EMAIL": { "regex": "\\b([\\w\\.\\-]{1,20}@...)\\b", "flags": "", "placeholder": "EMAIL" }
-```
-
-`regex` is a JavaScript regular expression source without the enclosing slashes.
-`placeholder` is the label used by the `replace` action. Edit and restart.
-
-A missing or unparseable file is **fatal** — an API that starts cleanly,
-detects nothing and calls every prompt safe is a worse outcome than one that
-refuses to start. A single bad regex only costs you that detector.
-
-These are ordinary regexes from a config file, so a careless nested quantifier
-can hang the scan on a crafted input. Treat `patterns.json` as trusted operator
-config, not user input.
+Prompt text and file contents are scanned on the device by the native host, so
+its detectors live in `aidlp-sanitizer/patterns.json` beside the exe. See
+`aidlp-sanitizer/README.md`. The server has no detectors of its own: it only
+stores policies and the audit log.
 
 ## redact vs replace
 
@@ -241,13 +225,10 @@ same value always yields the same token — an address mentioned three times
 stays recognisably one address, and the model can still reason about it. A
 random token per occurrence would destroy that.
 
-**Set `AIDLP_HASH_SALT`.** Without it a six-hex digest of an email address is
-reversible by anyone with a candidate list: they hash the list and compare. The
-salt makes the mapping specific to your deployment. Unsalted tokens are
-obfuscation, not anonymisation. The server warns at startup when it is unset.
-
-The server logs the full `value -> token` mapping, so an incident can be traced
-from a placeholder back to what it stood for.
+**Set `AIDLP_HASH_SALT` for the native host.** Without it a six-hex digest of
+an email address is reversible by anyone with a candidate list: they hash the
+list and compare. The salt makes the mapping specific to your deployment.
+Unsalted tokens are obfuscation, not anonymisation.
 
 ## Roles
 
@@ -356,53 +337,29 @@ looking, and the hit is still recorded.
 | active, `allow` | reported in `allowedByPolicy`, left alone | upload accepted |
 | `inactive` | reported in `allowedByPolicy`, left alone | upload accepted |
 
-`/api/text` reports all three buckets separately, so an audit can tell *nothing
-matched* apart from *something matched and a disabled policy let it through* —
-the second is a deliberate operator decision and needs to be visible. The text
-log records it as `Allowed by policy: EMAIL (pol-contact)`.
+The native host reports all three buckets separately, so an audit can tell
+*nothing matched* apart from *something matched and a disabled policy let it
+through* — the second is a deliberate operator decision and needs to be visible.
 
 A detector that belongs to **no** policy fails closed and is still redacted. An
 unmapped detector is a configuration gap, and leaking the value it matched is
 worse than an over-redaction someone will notice and report.
 
-File blocking — both the extension blocklist and the antivirus verdict — is
-governed by `pol-malware`. With that policy off, a dangerous file is accepted
-but still discarded rather than kept in `uploads/`.
+File blocking by type is governed by `pol-malware`. With that policy off, a
+blocked type is accepted.
 
-## Virus scanning
+## File uploads to the server
 
-Install ClamAV with the **clamd daemon** — see `server/SETUP-CLAMAV.md`. The
-server prefers `clamdscan` and falls back to `clamscan` only if no daemon
-client exists, printing a warning when it does. That fallback is a to-do, not a
-configuration: `clamscan` reloads the full signature set on every invocation
-(tens of seconds per upload), so a user sits on the upload gate for the better
-part of a minute per file.
+The server does not scan file contents. `/api/file` checks the original file
+name against a blocklist of binaries, installers and Windows script hosts
+(case-insensitively) and rejects a match while `pol-malware` blocks. Source
+files (`.js`, `.py`, `.sh`, `.sql`) are allowed through on purpose. Override
+the set with `AIDLP_BLOCKED_EXT`. The bytes are never written to disk.
 
-| `AIDLP_SCAN_MODE` | Behaviour |
-| --- | --- |
-| `auto` (default) | prefer `clamdscan`, fall back to `clamscan` |
-| `clamd` | `clamdscan` only — no silent downgrade to the slow path |
-| `clamscan` | force the one-shot scanner |
-| `off` | skip AV entirely; reports `scanning-disabled`, not "not installed" |
-
-`GET /health` reports which client resolved and whether it is usable.
-
-## File scanning without ClamAV
-
-`/api/file` degrades rather than failing when no scanner is installed: it
-answers `scanned: false, reason: "clamscan-not-installed"` instead of crashing,
-and the extension surfaces that as an **unscannable file** so the
-`onUnscannable` policy decides — `scanned: false` means "not checked", never
-"clean".
-
-The extension blocklist is the only real defence in that state, so it covers
-binaries, installers and Windows script hosts (case-insensitively, on the
-original filename). Source files — `.js`, `.py`, `.sh`, `.sql` — are allowed
-through on purpose, since handing an assistant a script to read is the whole
-point of the tool. Override the set with `AIDLP_BLOCKED_EXT`.
-
-`GET /health` reports whether the scanner actually resolved, so you don't have
-to upload a file and read the logs to find out.
+Every other upload is answered with `scanned: false`, and the extension treats
+that as an **unscannable file**, so the `onUnscannable` policy decides. For
+content scanning, set the extension's file engine to the local host, which
+returns a cleaned copy and never sends the file off the machine.
 
 **Both tabs handle the unhappy paths explicitly**, because a security console
 that silently shows nothing is worse than one that says why:
@@ -613,8 +570,5 @@ almost certainly wants `false`.
   `ALLOW_UPLOAD_ON_SCAN_FAILURE`.
 - **Closed shadow roots** can't be searched. Events still cross them, so gating
   works, but the probe may not find the composer.
-- **ClamAV cold start is ~15s per file** — it reloads a 107 MB signature database
-  per invocation, which eats most of the 30s upload budget. Run `clamd` if this
-  becomes a problem.
 - **A blocked prompt needs a second Enter**, deliberately, so the user sees what
   was removed before it's sent.
