@@ -12,13 +12,18 @@
  * otherwise a different editable region on the page (ChatGPT's Canvas, a rename
  * field, a search box) can be matched instead of the real composer.
  *
- * !! VERIFY BEFORE TRUSTING !!
- * Only the ChatGPT entry has been exercised against a live site. Gemini,
- * Copilot, Claude, DeepSeek and Grok are best-effort starting points: these
- * vendors change their DOM often, and each entry needs confirming in a real
- * browser. That is exactly
- * what the capability probe in content.js is for — it reports OK / DEGRADED /
- * FAILED per page so a wrong selector is loud instead of silent.
+ * Supported tools: ChatGPT, Claude, Gemini and Grok. Each was checked live in
+ * Nov 2026 (typing, Enter, Send, upload, long paste; see the root README), and
+ * test/adapters-test.js holds each entry's selectors to a page fixture of
+ * that markup, so a change that stops one matching fails the tests.
+ *
+ * Microsoft Copilot, DeepSeek and Grok on x.com were dropped: Copilot's editor
+ * puts redacted text back, DeepSeek was never checked, and on x.com the
+ * generic textarea fallbacks could take a post box for the composer. An admin
+ * can still cover any of them through the policy's `sites` list (generic()).
+ *
+ * Vendors change their DOM often, so the capability probe in content.js still
+ * reports OK / DEGRADED / FAILED per page and a wrong selector is loud.
  */
 (() => {
   'use strict';
@@ -78,19 +83,7 @@
       ],
       sendButton: ['button.send-button', 'button[aria-label*="Send" i]', 'button[mattooltip*="Send" i]'],
       stopPattern: /stop/i,
-      verified: false
-    },
-    {
-      id: 'copilot',
-      label: 'Microsoft Copilot',
-      hosts: ['copilot.microsoft.com', 'm365.cloud.microsoft'],
-      // Highest shadow-DOM risk of the four: the older Bing-era UI used <cib-*>
-      // web components with shadow roots. content.js traversal is shadow-safe,
-      // but confirm the probe reports OK here first.
-      composer: ['textarea#userInput', 'textarea[placeholder]', 'div[contenteditable="true"]', 'textarea'],
-      sendButton: ['button[aria-label*="Submit" i]', 'button[title*="Submit" i]', 'button[aria-label*="Send" i]', 'button[type="submit"]'],
-      stopPattern: /stop/i,
-      verified: false
+      verified: true
     },
     {
       id: 'claude',
@@ -120,43 +113,18 @@
       // The same button becomes "Stop response" while Claude is answering.
       stopPattern: /stop/i,
       attachmentCard: ['[data-testid="file-thumbnail"]'],
-      verified: false
-    },
-    {
-      id: 'deepseek',
-      label: 'DeepSeek',
-      // Only the app host. deepseek.com on its own is the marketing site, and
-      // hostMatches() treats a bare domain as "this and every subdomain", so
-      // listing it would load the content script on pages with no composer and
-      // leave a NOT PROTECTING warning in the console on every visit.
-      hosts: ['chat.deepseek.com'],
-      composer: [
-        'textarea#chat-input',
-        '#chat-input',
-        'textarea[placeholder*="DeepSeek" i]',
-        'form textarea'
-      ],
-      // No generic fallbacks are appended to this list (unlike composer), so it
-      // carries its own. Deliberately no bare div[role="button"]: DeepSeek uses
-      // obfuscated class names and that would match unrelated controls, which
-      // means cancelling clicks the user meant for something else.
-      sendButton: [
-        'button[aria-label*="Send" i]',
-        'div[role="button"][aria-label*="Send" i]',
-        'form button[type="submit"]',
-        'button[type="submit"]'
-      ],
-      stopPattern: /stop/i,
-      verified: false
+      verified: true
     },
     {
       id: 'grok',
       label: 'Grok',
-      hosts: ['grok.com', 'x.com', 'twitter.com'],
+      // grok.com only. Grok inside x.com shares the page with post and reply
+      // boxes, which the textarea fallbacks below would match.
+      hosts: ['grok.com'],
       composer: ['textarea[aria-label*="Grok" i]', 'div[contenteditable="true"][aria-label*="Grok" i]', 'form textarea', 'textarea'],
       sendButton: ['button[aria-label*="Submit" i]', 'button[aria-label*="Send" i]', 'button[type="submit"]'],
       stopPattern: /stop/i,
-      verified: false
+      verified: true
     }
   ];
 

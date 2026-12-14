@@ -485,18 +485,22 @@ Two implementation details that matter:
 
 ## Supported tools
 
-| Tool | Composer | Verified |
-| --- | --- | --- |
-| ChatGPT | ProseMirror `#prompt-textarea` | ✅ live |
-| Claude | ProseMirror `[aria-label*="prompt to Claude"]` | ⚠️ **unverified** |
-| Gemini | Quill `.ql-editor` in `<rich-textarea>` | ⚠️ **unverified** |
-| Copilot (M365) | `textarea#userInput` | ⚠️ detects and blocks, **but redaction does not stick** — see below |
-| DeepSeek | `textarea#chat-input` | ⚠️ **unverified** |
-| Grok | `textarea[aria-label*=Grok]` | ⚠️ **unverified** |
+| Tool | Hosts | Composer | Verified |
+| --- | --- | --- | --- |
+| ChatGPT | chatgpt.com, chat.openai.com | ProseMirror `main div[contenteditable]` (`#prompt-textarea` on older UIs) | ✅ live, Nov 2026 |
+| Claude | claude.ai, claude.com | TipTap `[aria-label*="prompt to Claude"]` | ✅ live, Nov 2026 |
+| Gemini | gemini.google.com | Quill `.ql-editor` in `<rich-textarea>` | ✅ live, Nov 2026 |
+| Grok | grok.com | TipTap `[aria-label*="Grok"]` | ✅ live, Nov 2026 |
 
-Only ChatGPT has been exercised against a live site. The rest are starting
-points needing confirmation — run `test/inspect-page.js` in the site's console
-and fix the adapter from what it prints.
+`test/adapters-test.js` holds each adapter to a fixture of that tool's markup,
+and checks the manifest lists exactly these hosts.
+
+**Not built in:** Microsoft Copilot (its editor puts redacted text back, so
+only blocking works), DeepSeek (never checked) and Grok inside x.com (the page
+is full of post boxes). To cover one anyway, add its host to the policy's
+`sites` list; the worker registers the content script and a generic adapter
+gates it. If its box or Send button is not found, run `test/inspect-page.js`
+in the site's console and add the selectors it prints to that `sites` entry.
 
 ## How the gates work
 

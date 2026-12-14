@@ -1189,10 +1189,14 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
   {
     // M365 Copilot: execCommand reports success, the editor restores its text.
     // Redaction must NOT claim success, and the prompt must stay unsent.
+    // Copilot has no built-in adapter; an admin adds it through the policy's
+    // site list, so these editor tests reach it that way.
     const env = makeEnv({
       hostname: 'm365.cloud.microsoft', editorQuirk: 'restores',
       initialText: 'neha.jai@arc.cosm', verdict: SENSITIVE, compressTime: true,
+      policy: { sites: [{ host: 'm365.cloud.microsoft', label: 'Microsoft 365 Copilot' }] },
     });
+    await wait(30);
     env.fire('keydown', { key: 'Enter' });
     await wait(600);
     check('restoring editor: prompt is NOT sent', env.state.sendClicks === 0,
@@ -1211,7 +1215,9 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
         ok: true, kind: 'text', danger: true,
         removedValues: ['neha.jian@arcod.ocm'], matchedPatterns: ['EMAIL'],
       },
+      policy: { sites: [{ host: 'm365.cloud.microsoft', label: 'Microsoft 365 Copilot' }] },
     });
+    await wait(30);
     env.fire('keydown', { key: 'Enter' });
     await wait(400);
     check('paste-only editor: span removed via the paste path',
@@ -1243,7 +1249,11 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
     // wrapper meant buffering 2 chars while 21 were on screen, and writing the
     // redaction to the wrong element.
     const FULL = 'neha.jasid@najsdn.cin ok';
-    const env = makeEnv({ hostname: 'm365.cloud.microsoft', wrapperComposer: true, initialText: FULL });
+    const env = makeEnv({
+      hostname: 'm365.cloud.microsoft', wrapperComposer: true, initialText: FULL,
+      policy: { sites: [{ host: 'm365.cloud.microsoft', label: 'Microsoft 365 Copilot' }] },
+    });
+    await wait(30);
     env.fire('input');
     env.fire('keydown', { key: 'Enter' });
     const scanned = textScans(env.state)[0];
