@@ -172,5 +172,128 @@
     "validate": "luhn",
     "placeholder": "CARD",
     "pattern": "\\b(?:4\\d{3}(?:\\d{12}|\\s\\d{4}\\s\\d{4}\\s\\d{1,4}))\\b"
+  },
+  {
+    "label": "AWS access key ID",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\\b"
+  },
+  {
+    "label": "GitHub token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\b(?:gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59})\\b"
+  },
+  {
+    "label": "GitLab token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bglpat-[A-Za-z0-9_\\-]{20,50}"
+  },
+  {
+    "label": "Slack token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bxox[abposr]-[0-9A-Za-z]{8,}(?:-[0-9A-Za-z]{2,}){1,4}\\b"
+  },
+  {
+    "label": "Slack webhook URL",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "https://hooks\\.slack\\.com/services/T[A-Z0-9]{6,}/B[A-Z0-9]{6,}/[A-Za-z0-9]{20,}"
+  },
+  {
+    "label": "Stripe secret key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,247}\\b"
+  },
+  {
+    "label": "Razorpay key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\brzp_(?:live|test)_[0-9A-Za-z]{14,}\\b"
+  },
+  {
+    "label": "Google API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bAIza[0-9A-Za-z_\\-]{35}"
+  },
+  {
+    "label": "Google OAuth client secret",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bGOCSPX-[0-9A-Za-z_\\-]{28}"
+  },
+  {
+    "label": "OpenAI or DeepSeek API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_\\-]{40,}|[A-Za-z0-9]{32,}\\b)"
+  },
+  {
+    "label": "Anthropic API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bsk-ant-(?:api|admin|sid)\\d{2}-[A-Za-z0-9_\\-]{32,}"
+  },
+  {
+    "label": "Hugging Face token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bhf_[A-Za-z0-9]{34,40}\\b"
+  },
+  {
+    "label": "npm token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bnpm_[A-Za-z0-9]{36}\\b"
+  },
+  {
+    "label": "SendGrid API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "\\bSG\\.[A-Za-z0-9_\\-]{22}\\.[A-Za-z0-9_\\-]{43}"
+  },
+  {
+    "label": "Azure storage account key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "(?i)\\bAccountKey=[A-Za-z0-9+/]{86}=="
+  },
+  {
+    "label": "Bearer token",
+    "detector": "ApiKey",
+    "validate": "secret",
+    "placeholder": "API_KEY",
+    "pattern": "(?i)\\bbearer\\s+(?P<value>[A-Za-z0-9._~+/\\-]{20,}=*)"
+  },
+  {
+    "label": "JSON Web Token",
+    "detector": "JWT",
+    "placeholder": "JWT",
+    "pattern": "\\beyJ[A-Za-z0-9_\\-]{10,}\\.eyJ[A-Za-z0-9_\\-]{10,}\\.[A-Za-z0-9_\\-]*"
+  },
+  {
+    "label": "Private key block",
+    "detector": "PrivateKey",
+    "placeholder": "PRIVATE_KEY",
+    "pattern": "-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:[\\s\\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|(?:\\s*[A-Za-z0-9+/=]{16,})*)"
+  },
+  {
+    "label": "Password or secret assignment",
+    "detector": "Password",
+    "validate": "secret",
+    "placeholder": "PASSWORD",
+    "pattern": "(?i)\\b(?:password|passwd|pwd|passphrase|pass_?word|db_?pass(?:word)?|client_?secret|secret_?key|app_?secret|api_?secret|api_?key|access_?token|auth_?token|refresh_?token)\\b[\\\"']?\\s*[:=]\\s*[\\\"']?(?P<value>[^\\s\\\"'`<>{}()\\[\\],;]{6,128})"
+  },
+  {
+    "label": "Password in a connection string",
+    "detector": "Password",
+    "validate": "secret",
+    "placeholder": "PASSWORD",
+    "pattern": "\\b[a-z][a-z0-9+.\\-]{1,20}://[^\\s:/@]{1,64}:(?P<value>[^\\s/@]{3,128})@[\\[A-Za-z0-9.\\-]"
   }
 ]

@@ -56,8 +56,25 @@ pub struct Detector {
     /// Label inside a `replace` token: `[PLACEHOLDER_ABC123]`.
     pub placeholder: String,
     re: Regex,
+    /// The pattern has a `(?P<value>…)` group: only that part is the finding
+    /// (`password=` stays, the password goes), and it is what the validator
+    /// sees. Without one the whole match is the finding.
+    value_group: bool,
     validator: Option<Validator>,
     context: Option<KeywordContext>,
+}
+
+impl Detector {
+    /// Each finding of this detector in `text`, earliest first.
+    fn findings<'t>(&self, text: &'t str) -> Vec<Match<'t>> {
+        if self.value_group {
+            self.re.captures_iter(text)
+                .filter_map(|caps| caps.name("value").or_else(|| caps.get(0)))
+                .collect()
+        } else {
+            self.re.find_iter(text).collect()
+        }
+    }
 }
 
 struct KeywordContext {
@@ -169,7 +186,10 @@ impl TextDetectors {
                 .map(|value| KeywordContext::from_json(value, &name));
 
             match Regex::new(pattern) {
-                Ok(re) => detectors.push(Detector { name, placeholder, re, validator, context }),
+                Ok(re) => {
+                    let value_group = re.capture_names().any(|group| group == Some("value"));
+                    detectors.push(Detector { name, placeholder, re, value_group, validator, context })
+                }
                 Err(e) => skipped.push(format!("{name}: not a valid regex ({e})")),
             }
         }
@@ -679,7 +699,7 @@ pub fn scan_with_llm(
     let mut hits: Vec<Hit> = Vec::new();
     for idx in detectors.set.matches(text).into_iter() {
         let det = &detectors.detectors[idx];
-        for m in det.re.find_iter(text) {
+        for m in det.findings(text) {
             if m.is_empty() || det.validator.is_some_and(|validator| !validator.accepts(m.as_str())) {
                 continue;
             }
@@ -1170,6 +1190,111 @@ mod tests {
         assert_eq!(patterns_of(&outcome), ["PersonName", "Aadhar"]);
         assert_eq!(outcome.json["matches"][1]["value"], "2345 6789 0124");
         assert_eq!(outcome.json["sanitizedText"], format!("File for {REDACTION} today."));
+    }
+
+    /// Test secrets are assembled at run time, so no complete key appears in
+    /// the source for a secret scanner to flag.
+    fn key(parts: &[&str]) -> String {
+        parts.concat()
+    }
+
+    #[test]
+    fn shipped_secret_detectors_find_provider_keys_tokens_and_private_keys() {
+        let b64 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+        let pem = key(&["-----BEGIN ", "PRIVATE KEY-----\n", b64, "\n", b64, "\n-----END ", "PRIVATE KEY-----"]);
+        let rsa_cut = key(&["-----BEGIN RSA ", "PRIVATE KEY-----\n", b64, "\n", b64]);
+        let jwt = key(&["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ",
+                        ".", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"]);
+        let cases: Vec<(String, &str)> = vec![
+            (key(&["AKIA", "Z7Q3X9W2K4M8P6R1"]), "ApiKey"),
+            (key(&["ghp_", &"a1B2c3D4e5".repeat(4)]), "ApiKey"),
+            (key(&["github_pat_", &"A1b2C3d4E5f6G7h8I9j0K1"[..22], "_", &"x9Y8z7W6v5".repeat(6)[..59]]), "ApiKey"),
+            (key(&["glpat-", "Zx9_Qw8-Er7Ty6Ui5Op4"]), "ApiKey"),
+            (key(&["xoxb-", "123456789012", "-", "1234567890123", "-", "AbCdEfGhIjKlMnOpQrStUvWx"]), "ApiKey"),
+            (key(&["https://hooks.slack.com/services/", "T01ABCDEF", "/", "B02GHIJKL", "/", "aBcDeFgHiJkLmNoPqRsTuVwX"]), "ApiKey"),
+            (key(&["sk_", "live_", "4eC39HqLyjWDarjtT1zdp7dc"]), "ApiKey"),
+            (key(&["rzp_", "test_", "1DP5mmOlF5G5ag"]), "ApiKey"),
+            (key(&["AIza", "SyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY"]), "ApiKey"),
+            (key(&["GOCSPX-", "1a2B3c4D5e6F7g8H9i0J1k2L3m4N"]), "ApiKey"),
+            (key(&["sk-", "proj-", &"Ab1Cd2Ef3G".repeat(5)]), "ApiKey"),
+            (key(&["sk-", "0123456789abcdef0123456789abcdef"]), "ApiKey"),
+            (key(&["sk-ant-", "api03-", &"Ab1-Cd2_Ef".repeat(9)]), "ApiKey"),
+            (key(&["hf_", "AbCdEfGhIjKlMnOpQrStUvWxYz01234567"]), "ApiKey"),
+            (key(&["npm_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"]), "ApiKey"),
+            (key(&["SG.", "AbCdEfGhIjKlMnOpQrStUv", ".", &"Ab1Cd2Ef3G4".repeat(4)[..43]]), "ApiKey"),
+            (key(&["AccountKey=", &"Ab1Cd2Ef3G".repeat(9)[..86], "=="]), "ApiKey"),
+            (jwt.clone(), "JWT"),
+            (pem, "PrivateKey"),
+            (rsa_cut, "PrivateKey"),
+        ];
+        for (value, detector) in &cases {
+            let text = format!("Here it is: {value}\nThanks.");
+            let outcome = scan_shipped(&text);
+            assert_eq!(patterns_of(&outcome), [*detector], "{value}: {}", outcome.json);
+            assert_eq!(outcome.json["matches"][0]["value"], value.as_str(), "{value}");
+        }
+    }
+
+    #[test]
+    fn password_and_bearer_findings_are_only_the_value() {
+        let bearer = key(&["Zm9vYmFyOjEyMzQ1Njc4", "OTBhYmNkZWZnaA"]);
+        for (text, detector, value) in [
+            ("password=S3cr3tPass".to_string(), "Password", "S3cr3tPass"),
+            ("DB_PASSWORD: \"Tr0ub4dor&3\"".to_string(), "Password", "Tr0ub4dor&3"),
+            ("{\"client_secret\": \"9f8e7d6c5b4a\"}".to_string(), "Password", "9f8e7d6c5b4a"),
+            ("pwd = hunter2".to_string(), "Password", "hunter2"),
+            ("mysql://admin:S3cr3tPass@[::1]:3306/prod".to_string(), "Password", "S3cr3tPass"),
+            (format!("Authorization: Bearer {bearer}"), "ApiKey", bearer.as_str()),
+        ] {
+            let outcome = scan_shipped(&text);
+            assert_eq!(patterns_of(&outcome), [detector], "{text}: {}", outcome.json);
+            assert_eq!(outcome.json["matches"][0]["value"], value, "{text}");
+            let sanitized = outcome.json["sanitizedText"].as_str().unwrap();
+            assert!(!sanitized.contains(value), "{text} -> {sanitized}");
+        }
+        // With a named host, "pass@host" also looks like an e-mail or UPI
+        // handle. Under the shipped policies the secret blocks and that
+        // redact-only finding does not hide it.
+        let detectors = TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap();
+        let shipped_policies = PolicyIndex::from_json(Some(&json!([
+            { "id": "pol-secrets-keys", "name": "API keys, tokens and private keys", "status": "active",
+              "action": "block", "detectors": ["ApiKey", "JWT", "PrivateKey", "Password"] },
+            { "id": "pol-contact", "name": "Contact", "status": "active",
+              "action": "redact", "detectors": ["EMAIL", "Mobile", "UPI"] }
+        ])));
+        for text in ["postgres://admin:S3cr3tPass@db.internal:5432/prod", "postgres://admin:S3cr3tPass@dbhost/prod"] {
+            let o = scan(text, &detectors, &shipped_policies, "s");
+            assert!(patterns_of(&o).contains(&"Password".to_string()), "{text}: {}", o.json);
+            assert_eq!(o.json["danger"], true, "{text}");
+        }
+        // The key stays, so the rest of the prompt still reads.
+        assert_eq!(scan_shipped("pwd = hunter2 please").json["sanitizedText"], "pwd =  please");
+    }
+
+    #[test]
+    fn secret_detectors_leave_ordinary_text_alone() {
+        for text in [
+            "Password: Required",
+            "Set the password = ******** in the form",
+            "The password field is optional; api_key: hidden",
+            "password: process.env.DB_PASSWORD",
+            "api_key = API_KEY",
+            "Use postgres://user:password@localhost/db as the template",
+            "We use scikit-learn (sk-learn) and the AKIA prefix in docs",
+            "The bearer of bad news arrived",
+            "-----BEGIN PUBLIC KEY-----",
+            "-----BEGIN CERTIFICATE-----",
+            "eyJ is how a JWT starts",
+            "Generate a token: run gh auth token",
+            "Our Slack channel is #xoxb-team",
+        ] {
+            let outcome = scan_shipped(text);
+            let found = patterns_of(&outcome);
+            assert!(
+                !found.iter().any(|d| matches!(d.as_str(), "ApiKey" | "JWT" | "PrivateKey" | "Password")),
+                "{text}: {}", outcome.json
+            );
+        }
     }
 
     #[test]

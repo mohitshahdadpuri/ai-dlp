@@ -313,6 +313,12 @@ never waits behind a file job.
   Each entry's `"detector"` is the name policies use (`PAN`, `CreditCard`,
   `EMAIL`, …); older files without it are mapped by label. Compiled once per
   process and rebuilt when the file changes.
+- Secret detectors (`ApiKey`, `JWT`, `PrivateKey`, `Password`) cover common
+  provider key formats, JWTs, PEM private key blocks, `password=...` style
+  pairs and passwords inside connection strings. A pattern with a
+  `(?P<value>...)` group reports only that group, so `password=` stays and only
+  the secret is removed; the `"secret"` validator drops words, masks such as
+  `********` and env-variable names.
 - `replace` tokens are `[LABEL_xxxxxx]` from `sha256(salt + "\0" + value)`. The
   salt is `AIDLP_HASH_SALT`, else `"hashSalt"` in `aidlp-host.json`, else one
   generated once and kept in `%LOCALAPPDATA%\AIDLP\hash-salt` — stable, so a

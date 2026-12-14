@@ -251,6 +251,16 @@ const POLICIES = [
         detectors: ['CredentialsAndSecrets']
     },
     {
+        // Pattern detectors in the host's patterns.json: provider key formats
+        // (AWS, GitHub, Stripe, OpenAI, ...), JWTs, private key blocks, and
+        // passwords in key=value or connection-string form. They catch what
+        // the AI policy above may miss when the model is unsure.
+        id: 'pol-secrets-keys', name: 'API keys, tokens & private keys',
+        description: 'Cloud and SaaS API keys, access tokens, JWTs, private key blocks and passwords written as password=... or in a connection string.',
+        category: 'Engineering & Security', status: 'active', action: 'block', override: 'never',
+        detectors: ['ApiKey', 'JWT', 'PrivateKey', 'Password']
+    },
+    {
         id: 'pol-source-code', name: 'Proprietary source code & SQL schemas (AI)',
         description: 'Internal source code snippets and database queries referencing private schemas.',
         category: 'Engineering & Security', status: 'active', action: 'block', override: 'justify',
