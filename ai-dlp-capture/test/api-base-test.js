@@ -53,10 +53,16 @@ function loadWorker(store) {
     }
   };
   ctx.globalThis = ctx;
+  ctx.self = ctx;
+  // background.js pulls its helpers in with importScripts, which only exists in
+  // a real service worker. Evaluate each one into the same context, as Chrome does.
+  ctx.importScripts = (...files) => {
+    for (const f of files) vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
+  };
   vm.createContext(ctx);
   const src = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   // Expose the internals under test; they are module-private by design.
-  vm.runInContext(src + '\n;globalThis.__apiBase = apiBase; globalThis.__norm = normaliseApiBase; globalThis.__test = testApiBase;', ctx);
+  vm.runInContext(src + '\n;globalThis.__apiBase = apiBase; globalThis.__norm = normaliseApiBase; globalThis.__test = testApiBase; globalThis.__default = DEFAULT_API_BASE_URL;', ctx);
   return { ctx, fire: (changes) => listeners.forEach(fn => fn(changes, 'local')) };
 }
 
@@ -83,7 +89,7 @@ function loadWorker(store) {
   {
     const { ctx } = loadWorker({});
     ok('falls back to the compiled default when unset',
-       (await ctx.__apiBase()) === 'http://10.10.4.136:3000', await ctx.__apiBase());
+       (await ctx.__apiBase()) === ctx.__default, await ctx.__apiBase());
   }
   {
     const { ctx } = loadWorker({ aidlp_api_base: 'http://127.0.0.1:3861' });
@@ -92,7 +98,7 @@ function loadWorker(store) {
   {
     const { ctx } = loadWorker({ aidlp_api_base: 'not a url' });
     ok('falls back when the stored value is garbage',
-       (await ctx.__apiBase()) === 'http://10.10.4.136:3000', await ctx.__apiBase());
+       (await ctx.__apiBase()) === ctx.__default, await ctx.__apiBase());
   }
 
   console.log('\nrequests actually go to the configured host');
