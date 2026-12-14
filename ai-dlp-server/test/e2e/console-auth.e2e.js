@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const fs = require('fs');
-const { startServer, login, api } = require('../helpers');
+const { startServer, login, api, ingest } = require('../helpers');
 const { launch } = require('./console-helpers');
 
 const SHOTS = process.env.AIDLP_SHOT_DIR || null;
@@ -29,7 +29,7 @@ test('console sign-in gate', async (t) => {
   t.after(() => srv.stop());
   const admin = api(srv.base, await login(srv.base));
   for (let i = 0; i < 9; i++) {
-    await api(srv.base).post('/api/history', { type: i % 2 ? 'redaction' : 'block', action: i % 2 ? 'redact' : 'block',
+    await ingest(srv.base).post('/api/history', { type: i % 2 ? 'redaction' : 'block', action: i % 2 ? 'redact' : 'block',
       status: i % 2 ? 'Redacted and sent' : 'Blocked', tool: ['chatgpt', 'gemini', 'claude'][i % 3], event: 'submit',
       policyId: i % 2 ? 'pol-contact' : 'pol-secrets-creds', at: Date.now() - i * 9 * 60e3,
       items: [{ category: i % 2 ? 'EMAIL' : 'CredentialsAndSecrets', count: 1 + (i % 3) }] });

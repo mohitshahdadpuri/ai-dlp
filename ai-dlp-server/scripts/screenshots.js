@@ -3,7 +3,7 @@
 // sample data.  Usage: npm run screenshots
 const path = require('path');
 const { chromium } = require('playwright');
-const { startServer, login, api } = require('../test/helpers');
+const { startServer, login, api, ingest } = require('../test/helpers');
 
 const OUT = path.resolve(__dirname, '..', 'docs', 'screenshots');
 
@@ -32,7 +32,7 @@ const TYPE = { redact: 'redaction', replace: 'replacement' };
     const now = Date.now();
     for (let i = 0; i < 14; i++) {
       const [action, status, tool, event, category, count, reason, policyId, policyName] = EVENTS[i % EVENTS.length];
-      await api(srv.base).post('/api/history', { type: TYPE[action] || action, action, status, tool, event, policyId, policyName,
+      await ingest(srv.base).post('/api/history', { type: TYPE[action] || action, action, status, tool, event, policyId, policyName,
         at: now - i * 7 * 60e3, items: [{ category, count, ...(reason ? { overridden: true, reasons: [reason] } : {}) }] });
     }
 

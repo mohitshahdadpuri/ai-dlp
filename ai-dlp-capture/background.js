@@ -32,6 +32,9 @@
 // anything real.
 const DEFAULT_API_BASE_URL = 'https://aidlp-console.vercel.app';
 const API_BASE_KEY = 'aidlp_api_base';
+// Audit key the DLP admin hands out. The server only records history events
+// that carry it (or an admin token); it cannot read or clear the log.
+const INGEST_KEY = 'aidlp_ingest_token';
 
 // The second scan engine: the local Rust sanitizer, reached over Chrome native
 // messaging. Loaded as a sibling script rather than inlined because it is a
@@ -596,11 +599,21 @@ async function fetchHistory(limit) {
 
 async function postHistory(entry) {
   try {
-    await fetch(`${await apiBase()}/api/history`, {
+    const stored = await chrome.storage.local.get([INGEST_KEY, 'aidlp_admin_token']);
+    const headers = { 'Content-Type': 'application/json' };
+    const key = stored && typeof stored[INGEST_KEY] === 'string' ? stored[INGEST_KEY].trim() : '';
+    if (key) headers['x-aidlp-ingest-token'] = key;
+    if (stored && stored.aidlp_admin_token) headers['x-aidlp-admin-token'] = stored.aidlp_admin_token;
+    const response = await fetch(`${await apiBase()}/api/history`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(entry || {})
     });
+    if (response.status === 401 || response.status === 503) {
+      // No (or a wrong) audit key on this device, or none set on the server.
+      // Local history still has the event.
+      console.warn(`[AI-DLP:bg] server did not record history (HTTP ${response.status}): set the audit key in the popup`);
+    }
   } catch (error) {
     // Local history still has it; the backend copy is best-effort.
     console.warn('[AI-DLP:bg] could not record history:', String(error));

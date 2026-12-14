@@ -14,8 +14,23 @@ test('policy API: kinds, change info, reset, validate', async (t) => {
   const token = await login(srv.base);
   const admin = api(srv.base, token);
 
-  await t.test('GET /api/policies decorates every policy', async () => {
+  await t.test('GET /api/policies gives an endpoint only what it enforces', async () => {
     const r = (await anon.get('/api/policies')).json;
+    assert.equal(r.success, true);
+    assert.equal(typeof r.version, 'number');
+    assert.ok(!('versionUpdatedAt' in r));
+    const allowed = new Set(['id', 'name', 'description', 'category', 'status', 'action', 'override',
+      'detectors', 'custom', 'placeholder', 'llmPrompt', 'llmExamples']);
+    for (const p of r.policies) {
+      for (const k of Object.keys(p)) assert.ok(allowed.has(k), `${p.id}.${k} is not for endpoints`);
+      assert.ok(p.id && p.name && p.status && p.action && Array.isArray(p.detectors), p.id);
+    }
+    const card = find(r.policies, 'pol-payment-card');
+    assert.deepEqual([card.status, card.action, card.override], ['active', 'block', 'never']);
+  });
+
+  await t.test('GET /api/policies decorates every policy for an admin', async () => {
+    const r = (await admin.get('/api/policies')).json;
     assert.equal(r.versionUpdatedAt, null);
     assert.equal(find(r.policies, 'pol-payment-card').kind, 'pattern');
     assert.equal(find(r.policies, 'pol-pii-personal').kind, 'ai');
@@ -37,8 +52,11 @@ test('policy API: kinds, change info, reset, validate', async (t) => {
     assert.equal(r.policy.updatedBy, 'admin');
     assert.equal(r.policy.updatedInVersion, v0 + 1);
     assert.ok(Date.parse(r.policy.updatedAt));
-    const list = (await anon.get('/api/policies')).json;
+    const list = (await admin.get('/api/policies')).json;
     assert.equal(list.versionUpdatedAt, r.policy.updatedAt);
+    const pub = find((await anon.get('/api/policies')).json.policies, 'pol-bank-routing');
+    assert.equal(pub.action, 'block', 'endpoints still get the change');
+    assert.equal(pub.updatedBy, undefined, 'but not who made it');
   });
 
   await t.test('policy writes without sign-in are refused; nothing changes', async () => {
@@ -136,7 +154,7 @@ test('policy API: kinds, change info, reset, validate', async (t) => {
 
     const again = await startServer({}, { logDir: srv.logDir });
     t.after(() => again.stop());
-    const list = (await api(again.base).get('/api/policies')).json;
+    const list = (await api(again.base, await login(again.base)).get('/api/policies')).json;
     assert.equal(list.versionUpdatedAt, meta.versionUpdatedAt);
     assert.equal(find(list.policies, 'pol-device').updatedBy, 'admin');
     assert.equal(find(list.policies, 'pol-device').modified, true);

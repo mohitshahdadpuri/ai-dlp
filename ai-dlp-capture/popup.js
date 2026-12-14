@@ -15,6 +15,7 @@
 
 const ROLE_KEY = 'aidlp_role';
 const API_BASE_KEY = 'aidlp_api_base';
+const INGEST_KEY = 'aidlp_ingest_token';
 const ENGINE_KEY = 'aidlp_scan_engine';
 const NATIVE_KEY = 'aidlp_native';
 const POLICY_KEY = 'aidlp_policy';
@@ -36,6 +37,7 @@ const els = {
   sitehost: $('sitehost'), sitestatus: $('sitestatus'), sitehint: $('sitehint'),
   // server
   apibase: $('apibase'), basehint: $('basehint'), test: $('test'), reset: $('reset'),
+  ingestkey: $('ingestkey'),
   // native
   box: $('nativebox'), status: $('nativestatus'), hint: $('nativehint'),
   hostname: $('hostname'), recheck: $('recheck'), copyid: $('copyid'),
@@ -596,6 +598,19 @@ function wire() {
     say(res.scanner === false ? 'Connected — but no virus scanner' : 'Connected', 'ok');
   });
 
+  // Audit key: saved when the field loses focus or Enter is pressed. Empty
+  // removes it, so history stays on this device only.
+  if (els.ingestkey) {
+    els.ingestkey.addEventListener('change', () => {
+      const key = els.ingestkey.value.trim();
+      if (!key) {
+        chrome.storage.local.remove(INGEST_KEY, () => say('Audit key removed', 'ok'));
+        return;
+      }
+      set({ [INGEST_KEY]: key }).then(() => say('Audit key saved', 'ok'));
+    });
+  }
+
   els.reset.addEventListener('click', () => {
     chrome.storage.local.remove(API_BASE_KEY, () => {
       els.apibase.value = compiledDefault;
@@ -654,7 +669,8 @@ async function init() {
   wire();
   showSiteCoverage();
 
-  const stored = await get([ROLE_KEY, ENGINE_KEY, NATIVE_KEY, POLICY_KEY]);
+  const stored = await get([ROLE_KEY, ENGINE_KEY, NATIVE_KEY, POLICY_KEY, INGEST_KEY]);
+  if (els.ingestkey && typeof stored[INGEST_KEY] === 'string') els.ingestkey.value = stored[INGEST_KEY];
 
   const role = ROLES.includes(stored[ROLE_KEY]) ? stored[ROLE_KEY] : 'employee';
   if (role === 'admin') {

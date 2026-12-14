@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { signIn } = require('./console-helpers');
-const { startServer, login, api } = require('../helpers');
+const { startServer, login, api, ingest } = require('../helpers');
 
 const AXE = require.resolve('axe-core/axe.min.js');
 
@@ -24,7 +24,7 @@ test('console accessibility and cutover', async (t) => {
   const admin = api(srv.base, token);
   await admin.post('/api/policies', { name: 'Codenames', detectors: ['ProjectCodename'], action: 'replace', placeholder: 'CODENAME',
     llmPrompt: 'Internal project codenames such as Project Orion', llmExamples: [{ text: 'Ship Project Orion.', value: 'Project Orion' }] });
-  await api(srv.base).post('/api/history', { type: 'override', action: 'override', status: 'Sent with user override', tool: 'chatgpt', event: 'submit',
+  await ingest(srv.base).post('/api/history', { type: 'override', action: 'override', status: 'Sent with user override', tool: 'chatgpt', event: 'submit',
     items: [{ category: 'SourceCode', count: 1, overridden: true, reasons: ['public snippet'] }] });
 
   const browser = await chromium.launch();
