@@ -198,6 +198,23 @@ cd install
 
 Needs [Inno Setup 6](https://jrsoftware.org/isdl.php) on the build machine —
 nothing on the target machine. The result lands in `aidlp-sanitizer/dist/`.
+The script finds `ISCC.exe` under Program Files, under
+`%LOCALAPPDATA%\Programs\Inno Setup 6` (where `winget install
+JRSoftware.InnoSetup` puts a per-user install), or on `PATH`; `-Iscc <path>`
+overrides all three.
+
+The default build bundles both model tiers, so fill them first, once per build
+machine (see [Local GLiNER detection](#local-gliner-detection) for the GLiNER files). `cargo test` does
+**not** create the MiniLM cache: the Tier 2 tests run offline. Fill it with
+Hugging Face Hub, from `aidlp-sanitizer`:
+
+```powershell
+python -m pip install huggingface_hub
+python -c "from huggingface_hub import snapshot_download; snapshot_download('Qdrant/all-MiniLM-L6-v2-onnx', cache_dir=r'.fastembed_cache')"
+```
+
+The scripts read `.fastembed_cache` in the crate, or `FASTEMBED_CACHE_DIR` if
+it is set.
 
 This one installs **per-user** (no UAC, HKCU) and is the right choice for a
 workstation set up by hand. The MSI above is the right choice for a fleet.
