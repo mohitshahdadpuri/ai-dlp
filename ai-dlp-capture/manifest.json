@@ -33,12 +33,7 @@
         "https://gemini.google.com/*",
         "https://claude.ai/*",
         "https://claude.com/*",
-        "https://chat.deepseek.com/*",
-        "https://copilot.microsoft.com/*",
-        "https://m365.cloud.microsoft/*",
-        "https://grok.com/*",
-        "https://x.com/*",
-        "https://twitter.com/*"
+        "https://grok.com/*"
       ],
       "js": [
         "image-guard.js",

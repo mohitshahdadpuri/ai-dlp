@@ -1,7 +1,7 @@
 /**
  * Selector diagnostic — paste this whole file into the DevTools Console of the
- * AI tool you are checking (ChatGPT, Claude, Gemini, Copilot, DeepSeek, Grok),
- * on the real page.
+ * AI tool you are checking (ChatGPT, Claude, Gemini, Grok, or one you are adding
+ * through the policy's site list), on the real page.
  *
  * It answers three questions:
  *   1. Does the adapter's composer selector match anything here?

@@ -448,13 +448,18 @@ Two implementation details that matter:
 | ChatGPT | ProseMirror; `#prompt-textarea` is gone in the "Work" UI, matched by `main div[contenteditable]` | ✅ live, Nov 2026 |
 | Claude | TipTap `div[aria-label="Write your prompt to Claude"]` | ✅ live, Nov 2026 |
 | Gemini | Quill `.ql-editor` in `<rich-textarea>` | ✅ live, Nov 2026 |
-| Grok | TipTap `div[aria-label="Message Grok"]` | ✅ live, Nov 2026 (signed in and out) |
-| Copilot (M365) | `textarea#userInput` | ⚠️ detects and blocks, **but redaction does not stick** — see below |
+| Grok (grok.com) | TipTap `div[aria-label="Message Grok"]` | ✅ live, Nov 2026 (signed in and out) |
 
 ChatGPT, Claude, Gemini and Grok were each checked live for typing, Enter
-before the idle scan, the Send button, file upload and long paste. The rest
-are starting points needing confirmation — run `test/inspect-page.js` in the
-site's console and fix the adapter from what it prints.
+before the idle scan, the Send button, file upload and long paste, and these
+are the only tools built in. `ai-dlp-capture/test/adapters-test.js` holds each
+adapter to a fixture of that markup.
+
+Microsoft Copilot (redaction does not stick in its editor; see below),
+DeepSeek (never checked) and Grok inside x.com are not built in. An admin can
+still cover one by adding its host to the policy's `sites` list, which gates it
+with generic selectors; run `test/inspect-page.js` in the site's console if the
+box or Send button is not found.
 
 ### When the selectors miss
 

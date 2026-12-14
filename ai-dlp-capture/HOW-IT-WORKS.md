@@ -234,9 +234,11 @@ because nothing is being blocked.
 
 ## 8. What this cannot do
 
-- **Only ChatGPT has been checked against the real site.** Gemini, Copilot and
-  Grok have best-guess floor plans that need confirming in a browser. The
-  self-check is how you find out; the console warning is the only signal.
+- **It knows four tools by heart: ChatGPT, Claude, Gemini and Grok.** Each was
+  checked on the real site. Any other tool (Microsoft Copilot, DeepSeek, …) is
+  covered only if the admin adds it to the policy's site list, and then with
+  generic floor plans. The self-check is how you find out whether they fit; the
+  console warning is the only signal.
 - **Files chosen through newer browser APIs or cloud pickers** (Google Drive,
   OneDrive) are invisible to it — in the cloud-picker case the file never passes
   through the browser at all.

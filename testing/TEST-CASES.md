@@ -217,7 +217,7 @@ mode **mask**, "When an upload contains sensitive data" **upload the sanitized c
 
 ---
 
-## 10. Other sites (adapters not yet verified)
+## 10. Other supported sites
 
 Run PRM-01, PRM-03/04, PRM-08 and API-03 on each site. Record what works.
 If the composer is not found, paste `ai-dlp-capture/test/inspect-page.js` into
@@ -225,11 +225,10 @@ the site's console and note what it prints.
 
 | ID | Site | Notes |
 | --- | --- | --- |
-| SITE-01 | claude.ai | ProseMirror composer |
+| SITE-01 | claude.ai | TipTap/ProseMirror composer |
 | SITE-02 | gemini.google.com | Quill editor |
-| SITE-03 | copilot.microsoft.com / m365.cloud.microsoft | Detects and blocks, but redaction is known not to stick in the M365 editor. Expect `Sensitive data could not be removed automatically — please clear the box` |
-| SITE-04 | chat.deepseek.com | textarea |
-| SITE-05 | grok.com | textarea |
+| SITE-03 | grok.com | TipTap composer |
+| SITE-04 | chat.deepseek.com (not built in) | With no policy `sites` entry: the extension does nothing on the page. After adding `chat.deepseek.com` to the policy's sites list and reloading: the gate holds Enter and Send |
 
 ---
 
