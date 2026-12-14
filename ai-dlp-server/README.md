@@ -20,7 +20,7 @@ The server does not read `.env` itself; export the variables or let your host
 | `POST /api/admin/login` | `{ username, password }` → sets an `HttpOnly; SameSite=Strict` session cookie (`Secure` over HTTPS) and returns `{ token, user, expiresAt, adminTokenRequired: true }`. 401 on bad credentials, 429 + `Retry-After` after 5 failures per IP in 15 min, 503 until the admin env vars are set |
 | `GET /api/admin/verify` | `{ authenticated, user, expiresAt, configured, adminTokenRequired }` for the cookie or `x-aidlp-admin-token` |
 | `POST /api/admin/logout` | Revokes the session server-side (its `jti` is denylisted until expiry) and clears the cookie |
-| `POST /api/history` | Endpoints report an action (categories, counts, override reasons; never values). No auth |
+| `POST /api/history` | Endpoints report an action (categories, counts, override reasons; never values). Needs the `x-aidlp-ingest-token` header (`AIDLP_INGEST_TOKEN`) or an admin token; 401 otherwise, 503 until `AIDLP_INGEST_TOKEN` is set. The key can only add events: it cannot read, export or clear the log |
 | `GET /api/history` | **Admin.** Audit log, newest first. Filters: `outcome` (`block|redact|replace|warn|override|allow`), `tool`, `policyId`, `range` (`1h|24h|7d|30d`) or `since`/`until` (epoch ms), `includeClean=1`. Paging: `limit` (≤500) + `cursor` from `nextCursor`. Returns `facets` (counts per outcome and tool) |
 | `GET /api/history/export.csv` | **Admin.** Same filters, as a CSV attachment (formula-safe) |
 | `GET /api/stats?window=24h` | **Admin.** Event, finding and override counts for `1h|24h|7d|30d` |
@@ -96,6 +96,18 @@ accepted in that header for scripts; the admin password itself is never
 accepted as a token. Admin routes send no `Access-Control-Allow-Origin`;
 only `GET /api/policies`, `POST /api/history`, `POST /api/file` and
 `GET /health` allow any origin. Changes are recorded against the signed-in user.
+
+`GET /api/policies` without an admin session returns only what an endpoint
+enforces (`id`, `name`, `description`, `category`, `status`, `action`,
+`override`, `detectors`, `custom`, `placeholder`, `llmPrompt`, `llmExamples`).
+Who changed a policy and when, and its shipped defaults, go to a signed-in admin
+only.
+
+Audit ingest: set `AIDLP_INGEST_TOKEN` to a long random value
+(`openssl rand -hex 24`; comma-separate two values while you roll a new one
+out) and enter the same value as the **Audit key** in each extension's popup.
+Until it is set, `POST /api/history` answers 503 and each browser keeps its
+history locally.
 History is capped at `AIDLP_HISTORY_MAX` entries (default 10000) and written at
 most once a second, plus on shutdown.
 

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { startServer, login, api } = require('./helpers');
+const { startServer, login, api, ingest, INGEST_TOKEN } = require('./helpers');
 
 test('audit history API', async (t) => {
   const srv = await startServer();
@@ -11,9 +11,32 @@ test('audit history API', async (t) => {
   const anon = api(srv.base);
   const token = await login(srv.base);
   const admin = api(srv.base, token);
+  const endpoint = ingest(srv.base);
   const now = Date.now();
 
-  await t.test('endpoints can POST without auth; values are never stored', async () => {
+  await t.test('POST needs the ingest token or an admin; nothing else is stored', async () => {
+    const e = { type: 'scan', status: 'Clean', tool: 'forged', event: 'submit', items: [] };
+    const r = await anon.post('/api/history', e);
+    assert.equal(r.status, 401);
+    assert.equal(r.json.ingestTokenRequired, true);
+    assert.equal((await ingest(srv.base, 'wrong-ingest-token-0123456789').post('/api/history', e)).status, 401);
+    assert.equal((await ingest(srv.base, INGEST_TOKEN + 'x').post('/api/history', e)).status, 401);
+    assert.equal((await ingest(srv.base, '').post('/api/history', e)).status, 401);
+    assert.equal((await api(srv.base, 'stale-token').post('/api/history', e)).status, 401);
+    // A session cookie is not accepted on this any-origin route.
+    const { loginCookie } = require('./helpers');
+    const { cookie } = await loginCookie(srv.base);
+    assert.equal((await api(srv.base, null, { cookie }).post('/api/history', e)).status, 401);
+    // The ingest token is not an admin credential.
+    for (const p of ['/api/history', '/api/stats', '/api/history/export.csv']) {
+      assert.equal((await api(srv.base, INGEST_TOKEN).get(p)).status, 401, p);
+      assert.equal((await endpoint.get(p)).status, 401, p);
+    }
+    assert.equal((await endpoint.del('/api/history')).status, 401);
+    assert.equal((await admin.get('/api/history?includeClean=1')).json.total, 0, 'refused posts left no trace');
+  });
+
+  await t.test('endpoints POST with the ingest token; values are never stored', async () => {
     const posts = [
       { type: 'block', status: 'Blocked', action: 'block', sent: false, tool: 'chatgpt', event: 'submit', at: now - 1000,
         policyId: 'pol-secrets-creds', items: [{ category: 'CredentialsAndSecrets', count: 2, value: 'AKIA-SECRET' }] },
@@ -24,10 +47,10 @@ test('audit history API', async (t) => {
       { type: 'scan', status: 'Clean', tool: 'claude', event: 'submit', at: now - 4000, items: [] }
     ];
     for (const p of posts) {
-      const r = await anon.post('/api/history', p);
+      const r = await endpoint.post('/api/history', p);
       assert.equal(r.status, 200);
     }
-    const bad = await anon.post('/api/history', { tool: 'x' });
+    const bad = await endpoint.post('/api/history', { tool: 'x' });
     assert.equal(bad.status, 400);
   });
 
@@ -120,4 +143,26 @@ test('legacy history.json entries are readable and get an action', async (t) => 
   const admin = api(srv.base, await login(srv.base));
   const r = await admin.get('/api/history');
   assert.deepEqual(r.json.entries.map((e) => e.action), ['replace', 'warn']);
+});
+
+test('ingest: an admin may POST; several keys rotate; no key means 503', async (t) => {
+  const srv = await startServer({ AIDLP_INGEST_TOKEN: 'old-ingest-key-0123456789ab, new-ingest-key-0123456789ab' });
+  t.after(() => srv.stop());
+  const e = { type: 'scan', status: 'Clean', tool: 'chatgpt', event: 'submit', items: [] };
+  assert.equal((await ingest(srv.base, 'old-ingest-key-0123456789ab').post('/api/history', e)).status, 200);
+  assert.equal((await ingest(srv.base, 'new-ingest-key-0123456789ab').post('/api/history', e)).status, 200);
+  assert.equal((await ingest(srv.base, INGEST_TOKEN).post('/api/history', e)).status, 401);
+  const admin = api(srv.base, await login(srv.base));
+  assert.equal((await admin.post('/api/history', e)).status, 200);
+  assert.equal((await admin.get('/api/history?includeClean=1')).json.total, 3);
+
+  const off = await startServer({ AIDLP_INGEST_TOKEN: '' });
+  t.after(() => off.stop());
+  const r = await ingest(off.base).post('/api/history', e);
+  assert.equal(r.status, 503);
+  assert.equal(r.json.ingestTokenRequired, true);
+  assert.equal((await api(off.base).post('/api/history', e)).status, 503);
+  // An admin can still record events (scripts, the signed-in popup).
+  assert.equal((await api(off.base, await login(off.base)).post('/api/history', e)).status, 200);
+  assert.match(off.output(), /Audit ingest DISABLED/);
 });
