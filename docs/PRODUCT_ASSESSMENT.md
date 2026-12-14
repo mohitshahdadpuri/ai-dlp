@@ -4,6 +4,17 @@
 - **Audited repo:** `mohitshahdadpuri/ai-dlp` (`main` @ `439eeb5`, 11 commits on 22 Nov 2026; squashed clean re-publication of `aidlp-buildathon`'s `ai-dlp-Dev/`, 59 commits over 18–22 Nov 2026)
 - **Scope:** Candid, read-only Product Owner audit of real business utility, codebase maturity, competitive positioning, and whether/how to pursue AIDLP further.
 
+> **Status note (14 Dec 2026):** this assessment describes the repo as of
+> 1 Dec 2026. Since then, PRs #8 to #19 changed several things it reports as
+> current: GitHub Actions CI now runs the JS and Rust tests; `/api/text`, the
+> ClamAV path and the three prototype folders were removed; prompts now fail
+> closed (`ALLOW_SEND_ON_SCAN_FAILURE` and `ALLOW_UPLOAD_ON_SCAN_FAILURE` are
+> gone, uploads follow the `files.onUnscannable` policy); the admin console
+> needs a sign-in and the audit log takes events only with the
+> `AIDLP_INGEST_TOKEN` key; password, API key, JWT and private key detectors
+> were added; built-in sites are now ChatGPT, Claude, Gemini and Grok.
+> The market and positioning analysis below is unchanged.
+
 ---
 
 ## Immediate Security Hygiene Flag (Action Regardless of Pursuing)

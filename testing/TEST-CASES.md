@@ -17,8 +17,9 @@ first: if that passes, the problem is in the extension, not the back end.
 
 | Component | How to check | Start it if it is not |
 | --- | --- | --- |
-| DLP server | http://127.0.0.1:3000/health → `"status":"OK"` and `"scanner":{"available":false,...}` (the server checks file names only) | `cd ai-dlp-server && node server.js` |
+| DLP server | http://127.0.0.1:3000/health → `"status":"OK"` and `"scanner":{"available":false,...}` (the server checks file names only) | Set `AIDLP_INGEST_TOKEN` (the audit key, any long random value) and the admin variables from CON-11, then `cd ai-dlp-server && node server.js` |
 | Native host | Chrome starts it on demand. Registry key `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.aidlp.regex_ocr` points at `aidlp-sanitizer\target\release\com.aidlp.regex_ocr.json` | `aidlp-sanitizer\install\install-windows.ps1 -ExtensionId cmhgjnhpgnphoaocgmaknbbjmcehbjme,bbaobfolcplfehhmbkhnpfabkaojdobg` |
+| Local AI models | The shipped engine is `tiered`: `models\gliner\` (GLiNER) and `.fastembed_cache\` (MiniLM) must sit beside `AIDLPAssist.exe`. The Windows installer ships both. If either is missing, prompts are **held** with `AI check unavailable` | Build with the installer scripts, or copy the models next to the exe (see `aidlp-sanitizer/README.md`) |
 
 ### 0.2 One-time browser setup
 
@@ -27,6 +28,9 @@ first: if that passes, the problem is in the extension, not the back end.
 2. **Close every Chrome window** and reopen, so Chrome reads the host registration.
 3. Toolbar → **AI DLP** popup → **DLP server**: change it to `http://localhost:3000`.
    A fresh install points at the hosted demo server `https://aidlp-console.vercel.app`, not this machine.
+   In the same popup, enter the server's `AIDLP_INGEST_TOKEN` as the **Audit key**.
+   Without it the server refuses history events and each browser keeps its
+   history locally.
 4. Open https://chatgpt.com and sign in. DevTools (F12) → Console stays open for
    every case below.
 
@@ -45,6 +49,8 @@ All values are test values or made up.
 | IBAN | `GB82WEST12345698765432` | pol-bank-account | **block** |
 | IFSC | `HDFC0001234` | pol-bank-routing | warn |
 | IPv4 | `10.20.30.40` | pol-infra | warn |
+| Password | `password=S3cr3tPass` | pol-secrets-keys | **block** |
+| AWS access key id | `AKIAZ7Q3X9W2K4M8P6R1` | pol-secrets-keys | **block** |
 
 What the actions mean for a prompt: **redact** takes the value out of the text
 and holds the send once; **block** holds the send and leaves the text alone for
@@ -58,9 +64,9 @@ you to fix; **warn** sends the text unchanged and tells you.
 | --- | --- | --- |
 | AUTO-01 | `node testing/verify.js` | `0 failed`. It checks the server, the host's prompt scanning, file sanitizing in all four modes and the server's file-name check, using the same messages the extension sends |
 | AUTO-02 | `node ai-dlp-capture/test/host-text-e2e.js` | `all checks passed`, ending with "the host log contains neither the prompt nor any matched value" |
-| AUTO-03 | `cd ai-dlp-capture && npm run test:ui` | `56 passed, 0 failed` |
-| AUTO-04 | `cd ai-dlp-capture && node test/native-host-test.js && node test/native-text-test.js` | 41 + 25 passed, 0 failed |
-| AUTO-05 | `cd ai-dlp-capture && npm test` | **Known to fail right now**: 2 failures in `capture-test.js` (see §13, K-3). Anything beyond those 2 is new |
+| AUTO-03 | `cd ai-dlp-capture && npm run test:ui` | `90 passed, 0 failed` |
+| AUTO-04 | `cd ai-dlp-capture && node test/native-host-test.js && node test/native-text-test.js` | Each ends with `all checks passed` |
+| AUTO-05 | `cd ai-dlp-capture && npm test` | Every suite passes, including `llm-fail-closed-test.js`. CI runs the same suites, plus the server and Rust host tests, on every pull request that changes code |
 | AUTO-06 | `cd testing/browser-e2e && npm install` (once), then `node run.js --pace 10` | Opens Chrome in a visible window with a throwaway profile and runs 43 browser cases against a local chat harness at `https://aidlp-harness.test:8443`. The harness is added as a policy site; prompts go through the real host, files through the real host and server. A "Now testing" card shows each case's expected result and current step; the side panel lists PASS/FAIL. Expected: 43 passed, 0 failed. Options: `--pace <s>` (minimum seconds per case), `--type-delay <ms>`, `--fast`, `--close`, `--window WxH` |
 
 ---
@@ -100,7 +106,21 @@ The floating dock (shield logo plus grip) appears near the bottom-right corner.
 | PRM-12 | Click the **send button** with the mouse instead of Enter (use the PRM-03 text) | Same as PRM-03: the click is swallowed, the PAN removed and the prompt held; a second click sends the cleaned text. (Before the K-8 fix the same click sent it straight away) |
 | PRM-13 | Paste (Ctrl+V) `my PAN is ABCPE1234F` from Notepad | The PAN is removed after the paste, even if you do not type anything else |
 | PRM-14 | Type a line → **Shift+Enter** → type a second line | A newline only; nothing is gated or sent |
-| PRM-15 | DevTools → Network, filter `3000` → do PRM-03 | **No** request to the server carries the prompt text. Only `/api/history` is posted, and it holds counts and categories, never `ABCPE1234F` |
+| PRM-15 | DevTools → Network, filter `3000` → do PRM-03 | **No** request to the server carries the prompt text. Only `/api/history` is posted (with the `x-aidlp-ingest-token` header), and it holds counts and categories, never `ABCPE1234F` |
+
+### 3.1 Secrets and detection accuracy
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| SEC-01 | Type `password=S3cr3tPass` → Enter | Not sent: blocked by **API keys, tokens & private keys** (`Password`). Only the value is the finding; `password=` is not |
+| SEC-02 | Type `my aws key is AKIAZ7Q3X9W2K4M8P6R1` → Enter | Not sent: blocked (`ApiKey`) |
+| SEC-03 | Type `postgres://admin:S3cr3tPass@db.internal:5432/prod` → Enter | Not sent: the password inside the connection string is found (`Password`) |
+| SEC-04 | Paste a JWT, for example the sample token from jwt.io (`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…`) → Enter | Not sent: blocked (`JWT`) |
+| SEC-05 | Type each of `Password: Required`, `api_key = API_KEY`, `password: process.env.DB_PASSWORD`, `-----BEGIN PUBLIC KEY-----` → Enter | Each **sends**: plain words, masks, variable names and public keys are not secrets |
+| ACC-01 | Type `card 4111 1111 1111 1111 123` (card number followed by a CVV) → Enter | Not sent: the card is still found (`CreditCard`), even though the CVV follows it |
+| ACC-02 | Type `card 4111 1111 1111 1112 12/27` → Enter | No card finding: the number fails the Luhn check, and so does every shorter span |
+| ACC-03 | Engine `tiered`. Paste one unbroken string of several thousand characters (for example a long base64 blob), then ` my PAN is ABCPE1234F` → Enter | The PAN is removed as in PRM-03. The over-long word is skipped by the AI check; the prompt is **not** held as `AI check unavailable` |
+| ACC-04 | Engine `tiered`. Remove `models\gliner` from beside the exe (rename it), restart Chrome, type `please email Ravi Kumar` → Enter | Not sent: `AI check unavailable`. The host log has a missing-model warning. **Rename the folder back** and restart Chrome |
 
 ---
 
@@ -117,7 +137,7 @@ Popup → **Scan files with** → **DLP server (API)**. Attach files with ChatGP
 | API-04 | Attach `cleanup.ps1` | Blocked the same way |
 | API-05 | Attach `app-script.js` | Accepted: source files are allowed on purpose |
 | API-06 | **Drag and drop** `installer.exe` onto the chat | Nothing attaches **and ChatGPT's "drop files here" overlay closes** |
-| API-08 | Attach `large-25mb.txt` | **Known issue K-1**: the server answers HTTP 500 instead of a clear "too large" error, the extension counts the scan as failed, and with the default fail-open setting the file goes in with `Uploaded without a scan (…)` |
+| API-08 | Attach `large-25mb.txt` | **Known issue K-1**: the server answers HTTP 500 instead of a clear "too large" error, the extension counts the scan as failed, and with the default `onUnscannable: allow` the file goes in with `Uploaded without a scan (…)` |
 | API-09 | Paste a screenshot (Win+Shift+S, then Ctrl+V in the composer) | Held, name-checked by the server and handed back as unscanned, so `onUnscannable` decides |
 
 ---
@@ -165,7 +185,7 @@ mode **mask**, "When an upload contains sensitive data" **upload the sanitized c
 | CON-01 | Click the shield logo | Expands to show 🕘 history and 🛡 policies icons |
 | CON-02 | 🕘 Action history after §3 | Newest first. Each row: type (`redaction` / `block` / …), ChatGPT, trigger, time, status, `1× PAN`, policy name. **No row shows a matched value** |
 | CON-03 | Click a history row | Detail: absolute time, trigger, policy, sent yes/no, every finding |
-| CON-04 | 🛡 Applied policies | 10 policies grouped by category (Financial, Identity, Personal data, Infrastructure, Files, Under review); "Loose numeric and code patterns" shows inactive. Footer shows version `3` and the fetch time |
+| CON-04 | 🛡 Applied policies | 20 policies grouped by category (Financial, Identity, Personal data, Infrastructure, Files, Medical / PHI, Engineering & Security, Corporate IP, Legal & Compliance, Under review); "Loose numeric and code patterns" shows inactive. Footer shows version `4` on a fresh server and the fetch time |
 | CON-05 | Click a policy | Description, category, status, action, id, detectors |
 | CON-06 | Red dot | Appears after a block, redact or warn; clears when you open history; stays cleared after a page reload. A clean prompt does not raise it |
 | CON-07 | Click anywhere on the page, or press Escape | The panel closes |
@@ -185,7 +205,7 @@ mode **mask**, "When an upload contains sensitive data" **upload the sanitized c
 | --- | --- | --- |
 | ROLE-01 | Popup → Role **Employee** → open 🛡 policies | Read-only: no switches |
 | ROLE-02 | Role **Admin** → 🛡 policies | Each policy has an on/off switch |
-| ROLE-03 | Admin: switch **Tax identifiers** off → back on ChatGPT type `my PAN is ABCPE1234F` → Enter | **Sends unchanged** (the host still finds the PAN but reports it under `allowedByPolicy`). `curl /api/policies` shows `pol-tax-id` `inactive` and the version bumped to 4; `ai-dlp-server/logs/policy-overrides.json` is created |
+| ROLE-03 | Admin: switch **Tax identifiers** off → back on ChatGPT type `my PAN is ABCPE1234F` → Enter | **Sends unchanged** (the host still finds the PAN but reports it under `allowedByPolicy`). `curl /api/policies` shows `pol-tax-id` `inactive` and the version bumped by one (4 to 5 on a fresh server); `ai-dlp-server/logs/policy-overrides.json` is created |
 | ROLE-04 | Switch **Tax identifiers** back on → repeat ROLE-03 | PAN redacted again |
 | ROLE-05 | Admin: switch **Malicious file upload** off → API engine → attach `installer.exe` | Accepted (the policy no longer blocks); the server logs that it was allowed. Switch it back on |
 | ROLE-06 | Stop the server → Admin toggles any policy | The switch flips, then **rolls back** with an error. Restart the server |
@@ -193,16 +213,32 @@ mode **mask**, "When an upload contains sensitive data" **upload the sanitized c
 
 ---
 
-## 8. Failure modes (fail-open defaults)
+## 8. Failure modes
+
+Prompts fail closed: a failed or timed-out scan follows the `failOpen` policy
+setting, which is off by default, so the prompt is held. Uploads follow
+`files.onUnscannable`, which is `allow` by default, so a file that could not
+be scanned still goes in, marked as unscanned.
 
 | ID | Steps | Expected |
 | --- | --- | --- |
 | FAIL-01 | Stop the DLP server → reload ChatGPT → type `my PAN is ABCPE1234F` → Enter | **PAN is still removed**: prompts are scanned locally. 🛡 policies says `Policies unavailable` and that built-in defaults are enforced; history shows the amber `Earlier history unavailable` bar |
-| FAIL-02 | Server still down, engine API, attach `clean-notes.txt` | After the wait: `Uploaded without a scan (…)` (fail-open) |
+| FAIL-02 | Server still down, engine API, attach `clean-notes.txt` | After the wait: `Uploaded without a scan (…)` (`onUnscannable: allow`) |
 | FAIL-03 | Server still down, engine Local host, attach `customer-pii.txt` | Still sanitized: the local engine does not need the server |
-| FAIL-04 | Restart the server. Popup → **Native messaging host name** → `com.aidlp.missing` → type `my PAN is ABCPE1234F` → Enter | The scan fails and fail-open sends it: `Sent without a completed scan (scan-failed)`. DevTools Network shows **no** request carrying the prompt. **Set the name back to `com.aidlp.regex_ocr`** |
-| FAIL-05 | Same broken host name, engine Local host, attach `customer-pii.txt` | Upload is unscanned (fail-open), and the file is **not** silently sent to the server instead |
-| FAIL-07 | Rename `aidlp-sanitizer\target\release\patterns.json` to `.bak` → close all Chrome windows → reopen → PRM-03 | The host fails the scan (look in `aidlp-host.log`); fail-open decides. **Rename it back** and restart Chrome |
+| FAIL-04 | Restart the server. Popup → **Native messaging host name** → `com.aidlp.missing` → type `my PAN is ABCPE1234F` → Enter | The scan fails and the prompt is **held**: `Not sent — could not scan (…)`. Nothing reaches the chat, and DevTools Network shows **no** request carrying the prompt. **Set the name back to `com.aidlp.regex_ocr`** |
+| FAIL-05 | Same broken host name, engine Local host, attach `customer-pii.txt` | Upload is unscanned (`onUnscannable: allow`), and the file is **not** silently sent to the server instead |
+| FAIL-06 | Same broken host name, paste (Ctrl+V) `my PAN is ABCPE1234F` | The paste is not added: `Paste not added — it could not be scanned`. **Set the host name back** |
+| FAIL-07 | Rename `aidlp-sanitizer\target\release\patterns.json` to `.bak` → close all Chrome windows → reopen → PRM-03 | The host fails the scan (look in `aidlp-host.log`), and the prompt is held. **Rename it back** and restart Chrome |
+
+## 8.1 Audit key and policy privacy
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| AUD-01 | Restart the server **without** `AIDLP_INGEST_TOKEN`, then `curl -X POST -H "Content-Type: application/json" -d "{\"type\":\"scan\"}" http://127.0.0.1:3000/api/history` | HTTP **503**, `Audit ingest is not configured on this server (set AIDLP_INGEST_TOKEN).` |
+| AUD-02 | Restart **with** `AIDLP_INGEST_TOKEN`. Repeat the curl without a header, then with `-H "x-aidlp-ingest-token: <wrong value>"` | HTTP **401**, `Ingest token required`, both times |
+| AUD-03 | Popup → clear the **Audit key** → do PRM-03 | The action shows in the dock's history (kept locally) but not in the admin console's audit log |
+| AUD-04 | Enter the right **Audit key** → do PRM-03 again | The new action appears in the admin console's audit log, with categories and counts only |
+| AUD-05 | `curl http://127.0.0.1:3000/api/policies` (no admin session) | Each policy has only `id`, `name`, `description`, `category`, `status`, `action`, `override`, `detectors` and, for AI rules, `custom`, `placeholder`, `llmPrompt`, `llmExamples`. No `updatedBy`, `defaults` or `versionUpdatedAt` |
 
 ---
 
@@ -229,6 +265,10 @@ the site's console and note what it prints.
 | SITE-02 | gemini.google.com | Quill editor |
 | SITE-03 | grok.com | TipTap composer |
 | SITE-04 | chat.deepseek.com (not built in) | With no policy `sites` entry: the extension does nothing on the page. After adding `chat.deepseek.com` to the policy's sites list and reloading: the gate holds Enter and Send |
+| SITE-05 | copilot.microsoft.com and Grok inside x.com (not built in) | Same as SITE-04: nothing happens until the host is added to the policy's sites list. On Copilot, redacted text may be put back by its editor, so only blocking is dependable |
+
+The built-in sites are exactly ChatGPT (chatgpt.com, chat.openai.com), Claude
+(claude.ai, claude.com), Gemini (gemini.google.com) and Grok (grok.com).
 
 ---
 
@@ -250,7 +290,7 @@ the site's console and note what it prints.
   and options back to what you want, role Employee.
 - `curl http://127.0.0.1:3000/api/policies`: everything `active` except
   `pol-loose-numeric`. If not, delete `ai-dlp-server/logs/policy-overrides.json`
-  and restart the server (version goes back to 3).
+  and restart the server (version goes back to 4).
 - Delete `testing/fixtures/eicar.txt` if Defender left it.
 
 ---
@@ -259,9 +299,9 @@ the site's console and note what it prints.
 
 | # | Issue | Where |
 | --- | --- | --- |
-| K-1 | An upload over the server's 20 MB limit returns a bare HTTP 500 (the multer limit error is not handled). The extension then fails open and uploads the file unscanned. It should be a 413 with a clear reason, and arguably fail closed | `ai-dlp-server/server.js` upload limits (line ~337) and `/api/file` |
-| K-2 | The extension's server-path cap `MAX_FILE_BYTES` is 1000 MB, but the server accepts 20 MB, so files from 20 MB to 1000 MB are uploaded only to be refused. The README still says 10 MB | `ai-dlp-capture/content.js:50` |
-| K-3 | `api-base-test.js` expects the old default server URL and fails on `importScripts` (fixed in the CI change). `replace-action-test.js` was removed along with `/api/text` | `ai-dlp-capture/test/` |
+| K-1 | An upload over the server's 20 MB limit returns a bare HTTP 500 (the multer limit error is not handled). The extension counts it as a failed scan, and with the default `onUnscannable: allow` uploads the file unscanned. It should be a 413 with a clear reason | `ai-dlp-server/server.js` upload limits (line ~337) and `/api/file` |
+| K-2 | The extension's server-path cap `MAX_FILE_BYTES` is 1000 MB, but the server accepts 20 MB, so files from 20 MB to 1000 MB are uploaded only to be refused | `ai-dlp-capture/content.js:50` |
+| K-3 | **Fixed.** ~~`api-base-test.js` expects the old default server URL and fails on `importScripts`~~. `npm test` now passes and runs in CI. `replace-action-test.js` was removed along with `/api/text` | `ai-dlp-capture/test/` |
 | K-4 | The README says the popup gains an admin-token field when the server needs one; this branch's popup has none (the worker only reads `aidlp_admin_token` from storage) | `ai-dlp-capture/popup.html` / `popup.js` |
 | K-5 | The Aadhaar test value starts with a digit in 2–9 and passes the Verhoeff checksum. Use the shipped patterns file to exercise checksum validation | `aidlp-sanitizer/target/release/patterns.json` |
 | K-7 | The server runs only while its console window is open; nothing starts it after a reboot | local setup |

@@ -24,50 +24,42 @@ sensitive content leaving the browser**:
 
 ## Layout
 
-Two separate deployables. Nothing is shared between them at runtime — they only
-agree on the HTTP contract, so they can live on different machines.
+Two separate deployables, plus the local scan engine. Nothing is shared between
+the extension and the server at runtime — they only agree on the HTTP contract,
+so they can live on different machines.
 
 ```
-server/                  ← the Node API. Runs on a host, `npm start`.
-  server.js                the whole API: /api/text, /api/file, /api/policies, /api/history, /health
+ai-dlp-server/           ← the Node API. Runs on a host, `npm start`.
+  server.js                the whole API: /api/file (name check only), /api/policies, /api/history, /api/admin/*, /health
   package.json             express + multer
-  package-lock.json
-  logs/                    created at run time — history.json, policy-overrides.json
-  uploads/                 created at run time — scanned files that passed
+  logs/                    created at run time — history.json, policy-overrides.json, custom-policies.json
 
-extension/               ← load unpacked in Chrome (chrome://extensions → Load unpacked)
+ai-dlp-capture/          ← this folder; load unpacked in Chrome (chrome://extensions → Load unpacked)
   manifest.json            MV3 manifest; declares the content scripts and the toolbar popup
   background.js            service worker — THE ONLY code that touches the network
   content.js               detection, buffering, both gates, redaction, enforcement
-  policy.js                policy engine — allow/warn/redact/block, history, role state
+  policy.js                policy engine — allow/warn/redact/replace/block, history, role state
   adapters.js              per-site selectors — the only place site-specific knowledge lives
+  discovery.js             finds the message box and Send button when every adapter selector misses
   panel.js                 the floating console — action history + applied policies
   native.js                the LOCAL scan engine — native messaging to the local Rust host
   offscreen.html/.js       hidden helper; mints object URLs so the worker can save a file
-  popup.html / popup.js    toolbar popup — scan engine, DLP server, local host, role
-  package.json             devDependency only (jsdom, for the UI tests)
-  test/
-    capture-test.js        gate + ship checks — `npm test`
-    native-host-test.js    the local engine against a fake native host — `npm test`
-    panel-ui-test.js       console DOM tests in jsdom — `npm i && npm run test:ui`
-    inspect-page.js        paste into a site's console to discover its real selectors
+  popup.html / popup.js    toolbar popup — scan engine, DLP server, audit key, local host, role
+  package.json             devDependencies (jsdom for the UI tests, webpack for the build)
+  test/                    `npm test` runs the unit suites, `npm run test:ui` the console DOM tests;
+                           inspect-page.js is pasted into a site's console to discover its selectors
+
+aidlp-sanitizer/         ← the local Rust host (AIDLPAssist.exe) that scans prompts and files on the PC
 ```
 
-**Which file goes where, at a glance:**
+The extension and the server are wired together by the **DLP server** field in
+the toolbar popup, which points the extension at wherever
+`ai-dlp-server/server.js` is listening. It is stored per-browser, so one build
+serves every environment. `Test connection` probes `/health` without saving.
+The server checks upload names only, so it always reports that it has no virus
+scanner.
 
-| Goes in `server/` | Goes in `extension/` |
-| --- | --- |
-| `server.js` | `manifest.json`, `background.js`, `content.js` |
-| `package.json`, `package-lock.json` | `policy.js`, `adapters.js`, `panel.js` |
-| | `popup.html`, `popup.js`, `test/` |
-
-The two are wired together by the **DLP server** field in the toolbar popup,
-which points the extension at wherever `server/server.js` is listening. It is
-stored per-browser, so one build serves every environment. `Test connection`
-probes `/health` without saving, and reports separately when a server answers
-but has no virus scanner.
-
-`DEFAULT_API_BASE_URL` in `extension/background.js` is only the value a fresh
+`DEFAULT_API_BASE_URL` in `background.js` is only the value a fresh
 install uses until someone changes it. A malformed stored value falls back to
 it rather than making every scan throw.
 
@@ -86,13 +78,13 @@ asserts that, because narrowing it would break the popup's server field.
 
 ```bash
 # 1. the API
-cd server && npm install && npm start        # listens on :3000 by default
+cd ai-dlp-server && npm install && npm start  # listens on :3000 by default
 
 # 2. the extension
-#    chrome://extensions → Developer mode → Load unpacked → select extension/
+#    chrome://extensions → Developer mode → Load unpacked → select ai-dlp-capture/
 
 # 3. the tests (optional)
-cd extension && npm install && npm test && npm run test:ui
+cd ai-dlp-capture && npm install && npm test && npm run test:ui
 ```
 
 Environment variables the server reads:
@@ -100,12 +92,11 @@ Environment variables the server reads:
 | Variable | Effect |
 | --- | --- |
 | `PORT` / `HOST` | where to listen (defaults `3000` / `0.0.0.0`) |
-| `CLAMSCAN_PATH` | explicit path to `clamscan`; otherwise auto-detected, then PATH |
 | `AIDLP_BLOCKED_EXT` | comma-separated override for the extension blocklist |
 | `AIDLP_ADMIN_USER` / `AIDLP_ADMIN_PASS` | **required** admin console sign-in; the server fails closed (admin routes answer 503) until set |
 | `AIDLP_SESSION_SECRET` | **required** separate random secret that signs admin sessions (`openssl rand -hex 32`) |
 | `AIDLP_ADMIN_TOKEN` | optional automation token, accepted only in the `x-aidlp-admin-token` header |
-| `AIDLP_INGEST_TOKEN` | key the extension sends (popup → Audit key) to add history events; `POST /api/history` answers 503 until set |
+| `AIDLP_INGEST_TOKEN` | **required for the shared audit log**: key the extension sends (popup → Audit key) to add history events; comma-separate to rotate. `POST /api/history` answers 503 until set, and each browser keeps its history locally |
 
 Load order matters: `policy.js` must come before `content.js`, which refuses to
 run without it rather than falling back to hardcoded behaviour.
@@ -201,13 +192,14 @@ shipped baseline, and `version` bumps on every accepted write.
 ## Building a shareable dist
 
 ```bash
-cd extension
+cd ai-dlp-capture
 npm install
-npm run build          # runs both test suites, then minifies into extension/dist/
-npm run package        # the same, then zips it
+npm test && npm run test:ui   # the build does not run the tests, so run them first
+npm run build                 # minifies into ai-dlp-capture/dist/
+npm run package               # the same, then zips it
 ```
 
-`extension/dist/` contains exactly the files `manifest.json` references and
+`dist/` contains exactly the files `manifest.json` references and
 nothing else — load it unpacked, or ship the zip.
 
 The four content scripts stay as four separate files rather than one bundle.
@@ -215,8 +207,7 @@ They are plain IIFEs that talk through globals and the manifest loads them in a
 fixed order (`policy` → `adapters` → `panel` → `content`); `content.js` refuses
 to run if `policy.js` has not loaded. Merging them would collapse that order.
 
-`npm run build` runs all three suites **before** minifying, and that ordering
-matters. `capture-test.js` asserts against source patterns and `api-base-test.js`
+Run the suites **before** building, against the source. `capture-test.js` asserts against source patterns and `api-base-test.js`
 reaches module-private functions by name, so neither can validate a minified
 bundle. `panel-ui-test.js` is behavioural and does pass against the built output
 — worth running that way after a Terser upgrade.
@@ -231,72 +222,76 @@ excludes them anyway.
 > nothing more. `API_BASE_URL` and any admin token stay plainly readable in the
 > output — anything that must stay secret belongs on the server.
 
-`server/webpack.server.config.js` exists for the one case where you want to
-hand the API over as a single file, but you probably shouldn't: server code
-never leaves your host, so there is nothing to shrink, and you lose readable
-stack traces. `express` and `multer` stay external either way.
-
 ## What a disabled policy actually does
 
 Detection always runs; the **policy decides what happens to what it finds**.
 Turning a policy off in the console stops it acting — it does not stop it
 looking, and the hit is still recorded.
 
-| Policy state | Text | Files |
-| --- | --- | --- |
-| active, `block` / `redact` | value removed, returned in `removedValues` | upload rejected 400 |
-| active, `warn` | flagged in `warnings`, **left in the text** | — |
-| active, `allow` | reported in `allowedByPolicy`, left alone | upload accepted |
-| `inactive` | reported in `allowedByPolicy`, left alone | upload accepted |
+| Policy state | Prompt text |
+| --- | --- |
+| active, `block` / `redact` | value removed, returned in `removedValues` |
+| active, `replace` | value swapped for `[LABEL_hash]`, returned in `replacements` |
+| active, `warn` | flagged in `warnings`, **left in the text** |
+| active, `allow` | reported in `allowedByPolicy`, left alone |
+| `inactive` | reported in `allowedByPolicy`, left alone |
 
-`/api/text` reports all three buckets separately, so an audit can tell *nothing
-matched* apart from *something matched and a disabled policy let it through* —
-the second is a deliberate operator decision and needs to be visible. The text
-log records it as `Allowed by policy: EMAIL (pol-contact)`.
+The local host's `scan_text` reply reports all three buckets separately, so an
+audit can tell *nothing matched* apart from *something matched and a disabled
+policy let it through* — the second is a deliberate operator decision and needs
+to be visible.
 
 A detector that belongs to **no** policy fails closed and is still redacted. An
 unmapped detector is a configuration gap, and leaking the value it matched is
 worse than an over-redaction someone will notice and report.
 
-File blocking — both the extension blocklist and the antivirus verdict — is
-governed by `pol-malware`. With that policy off, a dangerous file is accepted
-but still discarded rather than kept in `uploads/`.
+File blocking by type is governed by `pol-malware`. With that policy off, a
+blocked type is accepted.
 
-## File scanning without ClamAV
+## File uploads to the server
 
-`/api/file` degrades rather than failing when no scanner is installed: it
-answers `scanned: false, reason: "clamscan-not-installed"` instead of crashing,
-and the extension surfaces that as an **unscannable file** so the
-`onUnscannable` policy decides — `scanned: false` means "not checked", never
-"clean".
+The server does not scan file contents (the earlier ClamAV path was removed).
+`/api/file` checks the original file name against a blocklist of binaries,
+installers and Windows script hosts (case-insensitively) and rejects a match
+while `pol-malware` blocks. Source files — `.js`, `.py`, `.sh`, `.sql` — are
+allowed through on purpose, since handing an assistant a script to read is the
+whole point of the tool. Override the set with `AIDLP_BLOCKED_EXT`. The bytes
+are never written to disk.
 
-The extension blocklist is the only real defence in that state, so it covers
-binaries, installers and Windows script hosts (case-insensitively, on the
-original filename). Source files — `.js`, `.py`, `.sh`, `.sql` — are allowed
-through on purpose, since handing an assistant a script to read is the whole
-point of the tool. Override the set with `AIDLP_BLOCKED_EXT`.
+Every other upload is answered with `scanned: false`, and the extension treats
+that as an **unscannable file**, so the `files.onUnscannable` setting decides —
+`scanned: false` means "not checked", never "clean". For content scanning, set
+the file engine to the local host (below), which returns a cleaned copy and
+never sends the file off the machine.
 
-`GET /health` reports whether the scanner actually resolved, so you don't have
-to upload a file and read the logs to find out.
+`GET /health` always reports `scanner: { available: false, reason:
+"no-content-scan" }` and the blocked-type list.
 
 ## Prompt text is scanned on this machine
 
 Prompt text is scanned by the **local Rust host** (`AIDLPAssist.exe`, over
-native messaging) and is **never sent to the DLP server**. It used to be POSTed
-to `/api/text`, which put every prompt on the network — the opposite of what an
-endpoint DLP tool promises.
+native messaging) and is **never sent to the DLP server**. The server has no
+prompt-scanning endpoint (the old `/api/text` was removed).
 
-- The host's `scan_text` message answers in exactly the shape `/api/text` did
-  (`danger`, `removedValues`, `replacements`, per-match `matches`, `warnings`,
-  `allowedByPolicy`, `sanitizedText`), so `policy.js` and the composer edits are
-  unchanged. A parity run of the server's `redactText()` against the engine on
-  the same prompts and policies gives identical output, replace tokens included.
+- The host's `scan_text` message answers with `danger`, `removedValues`,
+  `replacements`, per-match `matches`, `warnings`, `allowedByPolicy` and
+  `sanitizedText`, plus an `llm` block with the status of the local AI check
+  (`ok`, `disabled`, `timeout` or `down`).
 - The page sends the engine the policy set it will evaluate the verdict with
   (`AIDLP_POLICY.enginePolicies()`): the server's `/api/policies` list when it
   is reachable, the built-in defaults for anything it does not cover. Policies
   still come from the server; only the *prompt* stays local.
 - Detectors come from the host's own `patterns.json` (the same file it uses for
-  files). Each entry's `"detector"` field is the name policies refer to.
+  files). Each entry's `"detector"` field is the name policies refer to. They
+  include API keys, tokens, JWTs, private key blocks and passwords
+  (`ApiKey`, `JWT`, `PrivateKey`, `Password`), which the shipped
+  `pol-secrets-keys` policy blocks.
+- **The AI check fails closed.** When the host reports `timeout` or `down` for
+  its AI tier (for example a missing GLiNER or MiniLM model, a model that did
+  not answer in time, or Ollama not running with the `llm` engine) and an
+  active AI policy would block, redact or replace, the prompt is held and the
+  console shows `AI check unavailable`. With every AI policy off or warn-only,
+  a dead model costs nothing.
 - Text has **its own host connection**, separate from file jobs, so a prompt is
   never queued behind a long PDF.
 - **No fallback to the server.** A missing or broken host is a failed scan, and
@@ -318,13 +313,13 @@ Files can be scanned in one of two places, chosen from the toolbar popup under
 | | **DLP server (API)** | **Local host (Rust exe)** |
 | --- | --- | --- |
 | Where the bytes go | uploaded to the server | never leave the machine |
-| What comes back | a verdict: infected / clean | a **redacted copy** plus a count |
+| What comes back | a name check only: blocked type, or `scanned: false` | a **redacted copy** plus a count |
 | Transport | `POST /api/file` | Chrome native messaging |
-| Needs | a reachable server, ideally ClamAV | `AIDLPAssist.exe` registered as a host |
+| Needs | a reachable server | `AIDLPAssist.exe` registered as a host |
 | Central audit trail | yes | no — findings are local |
 
-That difference is the point. The server answers *"is this infected?"*; the
-local host answers *"here is the same file with the sensitive values taken
+That difference is the point. The server only answers *"is this file type
+allowed?"*; the local host answers *"here is the same file with the sensitive values taken
 out"*. So the local engine can do something the API cannot: let the upload go
 ahead with the cleaned copy in place of the original.
 
@@ -345,9 +340,11 @@ ahead with the cleaned copy in place of the original.
 - `block` — the upload is refused.
 - `warn` — the original goes up, and the user is told what was in it.
 
-**Size limits are per engine.** The server has to receive the whole upload over
-HTTP and hold it while ClamAV reads it, so `MAX_FILE_BYTES` caps it at 10 MB.
-The local host writes straight to a temp file and advertises its own cap (500 MB
+**Size limits are per engine.** The server receives the whole upload in memory
+and accepts up to 20 MB. The extension's own cap for the server path,
+`MAX_FILE_BYTES`, is 1000 MB, so a file between 20 MB and 1000 MB is sent and
+then refused with an HTTP 500, which the extension counts as a failed scan
+(known issues K-1 and K-2 in `testing/TEST-CASES.md`). The local host writes straight to a temp file and advertises its own cap (500 MB
 by default, `maxSizeMb` in `aidlp-host.json`); the worker mirrors that figure
 into storage so the gate knows it before reading a byte. Applying the server's
 limit to the local engine is what used to turn an ordinary document into
@@ -540,7 +537,8 @@ enough:
    constructed.
 3. **A synthetic paste** of the cleaned text over a select-all. An editor that
    ignores every other programmatic edit still has to implement paste properly,
-   so this is the channel that reaches M365 Copilot's Fluent editor
+   so this is the channel that reaches M365 Copilot's Fluent editor (Copilot
+   is no longer a built-in site; see Supported tools)
    (`<span id="m365-chat-editor-target-element">`, model-backed — it re-renders
    over `execCommand` and `textContent` writes synchronously).
 4. The prototype's **native value setter** — React swallows a plain
@@ -561,20 +559,29 @@ well below what's on screen means a wrapper was matched instead of the editor.
 | --- | --- | --- |
 | `INPUT_DEBOUNCE_MS` | 1000 | Idle time before the rolling scan |
 | `SUBMIT_GATE_TIMEOUT_MS` | 10000 | How long a prompt may be held |
-| `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Longer: read + upload + virus scan |
+| `PASTE_GATE_TIMEOUT_MS` | 15000 | How long a large paste may be held |
+| `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Idle budget for a file: read + upload + check |
 | `UPLOAD_GATE_TIMEOUT_NATIVE_MS` | 120000 | The local engine rewrites the file rather than scoring it |
-| `MAX_FILE_BYTES` | 10 MB | What the **DLP server** will look at. The local host advertises its own cap |
+| `MAX_FILE_BYTES` | 1000 MB | What the extension sends on the **DLP server** path (the server itself accepts 20 MB). The local host advertises its own cap |
 | `TRANSFER_CHUNK` | 4 MB | Slice size for the file-scan port, both directions |
-| `ALLOW_SEND_ON_SCAN_FAILURE` | `true` | Scanner down → send anyway. `false` = fail closed |
-| `ALLOW_UPLOAD_ON_SCAN_FAILURE` | `true` | Same for files |
 | `VERDICT_TTL_MS` | 30000 | How long a typing verdict is reused |
 | `SHOW_STATUS_UI` | `true` | The spinner / blocked pill |
 | `DEBUG` | `false` | Counter badge **and prompt text in the console** — keep off |
 
-**The two fail-open defaults are the weak point.** If the stub is unreachable,
-prompts and files go through unscanned after the timeout. That's deliberate for a
-POC — a broken scanner shouldn't make ChatGPT unusable — but a real deployment
-almost certainly wants `false`.
+**When a scan cannot finish.** There are no fail-open constants any more; the
+policy decides.
+
+- **Prompts fail closed.** A prompt whose scan fails or times out (host not
+  registered, host error, `SUBMIT_GATE_TIMEOUT_MS` reached) follows the
+  `failOpen` policy setting, which is `false` by default, so the prompt is held
+  and not sent (`Not sent — could not scan (…)`). A held paste follows the same
+  setting. A prompt is also held when the AI check is unavailable (see above).
+- **Uploads follow `files.onUnscannable`**, which is still `allow` by default.
+  A file that could not be scanned (server path, refused format, host missing,
+  timeout, too large) is uploaded unscanned and marked `Uploaded without a scan
+  (…)`. Set it to `block` for strict enforcement.
+- **Images are the exception:** an image that cannot be fully scanned is always
+  blocked (see Protected image uploads).
 
 ## Test checklist (per tool)
 
@@ -584,6 +591,8 @@ almost certainly wants `false`.
 - Attach a clean file → brief pause, then it appears.
 - Attach an `.exe` → it never appears; console logs `UPLOAD BLOCKED`.
 - Drag & drop a flagged file → nothing attaches **and the drop overlay closes**.
+- Type `password=S3cr3tPass` → **not sent**; the API keys, tokens & private keys
+  policy blocks it.
 - Stop the server, type `my PAN is ABCPD1234E` → the PAN is **still** removed
   (prompts are scanned locally; the server is only needed for policies and history).
 - Unregister the host (or rename the exe), press Enter → the scan fails and
@@ -598,13 +607,11 @@ almost certainly wants `false`.
 - **`input[type=file]` only.** The File System Access API produces no `change`
   event and can't be patched from an isolated world; cloud pickers
   (Drive/OneDrive) never put the bytes in the browser at all.
-- **Files > 10 MB** are not scanned (messaging size limit) and follow
-  `ALLOW_UPLOAD_ON_SCAN_FAILURE`.
+- **Files over the size limit** are not scanned: 20 MB on the server path, the
+  host's `maxSizeMb` (500 MB by default) on the local engine. They follow
+  `files.onUnscannable`.
 - **Closed shadow roots** can't be searched. Events still cross them, so gating
   works, but the probe may not find the composer.
-- **ClamAV cold start is ~15s per file** — it reloads a 107 MB signature database
-  per invocation, which eats most of the 30s upload budget. Run `clamd` if this
-  becomes a problem.
 - **A blocked prompt needs a second Enter**, deliberately, so the user sees what
   was removed before it's sent.
 
@@ -612,8 +619,9 @@ almost certainly wants `false`.
 ## Protected image uploads
 
 Images selected, dropped, or pasted on supported sites require the native host's
-`image_ocr_v1` capability, including when the file engine is set to API. API mode
-runs malware scanning on the normalized, sanitized image after local OCR.
+`image_ocr_v1` capability, including when the file engine is set to API. In API
+mode the normalized, sanitized image then goes through the server's file-name
+check; the server does not scan its contents.
 Install the updated host with `install/install-windows.ps1`; it copies the three
 bundled OCR model files alongside the executable. Restart the browser afterward.
 
@@ -636,7 +644,7 @@ ambiguous replacement. A photo without text therefore requires another workflow.
 
 OCR text is processed by the configured regex and LLM policies. If the configured
 LLM is remote (including Tailscale), recognized text is sent to that peer; image
-pixels remain local until the approved output reaches the upload/malware endpoint.
+pixels remain local until the approved output reaches the upload endpoint.
 Disabling the LLM explicitly selects regex-only coverage. OCR can miss text even
 at high confidence; this is not a guarantee that every kind of visual PII is found.
 Faces, handwriting, barcodes, scanned PDFs, and images embedded in archives or

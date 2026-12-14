@@ -18,10 +18,10 @@ on it.
   The current API does not authenticate normal scan requests. Anyone who finds
   the address could send requests to it. Do not send real personal, customer, or
   confidential information to a demo deployment.
-- **File uploads are not virus-scanned on a basic Cloud Run deployment.** The
-  API needs ClamAV, which is not included in the project’s Node.js dependencies.
-  If the scanner is missing, the current default lets uploads continue with a
-  “not scanned” result. Do not treat this setup as virus protection.
+- **File uploads are not virus-scanned.** The server checks a file's name and
+  extension only; it has no virus scanner. With the default policy, a file the
+  extension could not scan still goes in, marked as not scanned. Do not treat
+  this setup as virus protection.
 - **Cloud Run’s local disk is temporary.** Uploaded files, saved history, and
   policy changes stored in local files may disappear when Cloud Run replaces an
   instance. Different instances may not see the same files. Durable storage
@@ -29,8 +29,8 @@ on it.
 - **Set a spending budget and alert** in Google Cloud before leaving a service
   running. A budget alert sends a warning; it does not automatically cap costs.
 
-For production, first have an engineer add request authentication, durable
-storage, and a scanner setup that rejects uploads when scanning is unavailable.
+For production, first have an engineer add request authentication for scan
+requests, durable storage, and a real file scanner.
 The deployment steps below do not add those protections.
 
 ## What you need
@@ -60,10 +60,15 @@ The deployment steps below do not add those protections.
 7. Leave the build settings on automatic detection. The folder contains a
    Node.js package file and a start command, so Cloud Build can build and start
    the API.
-8. For a demo, allow public access so the browser extension can reach the API.
+8. Under **Variables**, add `AIDLP_ADMIN_USER`, `AIDLP_ADMIN_PASS` (a long,
+   unique password) and `AIDLP_SESSION_SECRET` (a separate random value) so the
+   admin console can sign in, and `AIDLP_INGEST_TOKEN` (another random value)
+   so the extensions can write to the audit log. Without them the console
+   sign-in and the audit log stay switched off. See `ai-dlp-server/README.md`.
+9. For a demo, allow public access so the browser extension can reach the API.
    This makes the service internet-accessible and is **not safe for real
    sensitive data** with the current API.
-9. Choose **Create** or **Deploy**. The first build can take a few minutes.
+10. Choose **Create** or **Deploy**. The first build can take a few minutes.
 
 When deployment finishes, Cloud Run shows the service URL. It should begin
 with `https://`. Keep that address handy.
@@ -72,12 +77,12 @@ with `https://`. Keep that address handy.
 
 1. Add `/health` to the end of the service URL and open it in a browser. For
    example: `https://YOUR-SERVICE-URL/health`
-2. A running service returns a small status response. Check the `scanner`
-   information in that response: `available: false` means file virus scanning
-   is not available. On a basic deployment, expect this to be false.
+2. A running service returns a small status response. Its `scanner` entry
+   always shows `available: false`, because the server checks file names only.
 3. In the browser extension, open its toolbar popup and find **DLP server**.
    Paste the service URL (without `/health`), choose **Test connection**, and
-   then save it if the test succeeds.
+   then save it if the test succeeds. Enter the `AIDLP_INGEST_TOKEN` value as
+   the **Audit key**.
 4. Try the demo with non-sensitive sample text. Do not use real confidential
    data, and do not assume file uploads have been virus-scanned.
 
@@ -91,9 +96,10 @@ with `https://`. Keep that address handy.
 - **The extension cannot connect:** Confirm that you pasted the HTTPS service
   URL, that you selected public access for this demo, and that the extension
   saved the URL.
-- **The scanner says it is unavailable:** This is expected unless ClamAV has
-  been deliberately installed and configured. A healthy `/health` response
-  only means the API is running; it does not mean file scanning is working.
+- **The scanner says it is unavailable:** This is expected. The server has no
+  virus scanner. A healthy `/health` response only means the API is running.
+- **Nothing shows in the audit log:** Check that `AIDLP_INGEST_TOKEN` is set on
+  the service and that the same value is in the extension's **Audit key**.
 
 ## Stop the demo when you are finished
 
