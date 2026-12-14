@@ -14,9 +14,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR cancels its older run. Runs on main are never
+# cancelled, so every merged commit gets a full result (two merges seconds
+# apart used to cancel the first one's run).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   native-host:
