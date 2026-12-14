@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { startServer, login, loginCookie, api } = require('./helpers');
+const { startServer, login, loginCookie, api, ingest } = require('./helpers');
 
 const post = (base, p, body, headers = {}) => fetch(base + p, {
   method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body)
@@ -164,7 +164,7 @@ test('fail closed: unconfigured credentials answer 503, never a default password
     assert.deepEqual([v.authenticated, v.configured], [false, false]);
     // Endpoint routes keep working.
     assert.equal((await api(srv.base).get('/api/policies')).status, 200);
-    assert.equal((await api(srv.base).post('/api/history', { type: 'scan', items: [] })).status, 200);
+    assert.equal((await ingest(srv.base).post('/api/history', { type: 'scan', items: [] })).status, 200);
     assert.match(srv.output(), /Admin sign-in DISABLED/);
   }
 });
@@ -256,7 +256,8 @@ test('public vs admin routes', async (t) => {
   const pol = await anon.get('/api/policies');
   assert.equal(pol.status, 200);
   assert.equal(pol.json.adminTokenRequired, true);
-  assert.equal((await anon.post('/api/history', { type: 'scan', items: [] })).status, 200);
+  assert.equal((await anon.post('/api/history', { type: 'scan', items: [] })).status, 401);
+  assert.equal((await ingest(srv.base).post('/api/history', { type: 'scan', items: [] })).status, 200);
   // POST /api/file stays open (it only answers 400 here because no file was sent).
   assert.notEqual((await anon.post('/api/file', {})).status, 401);
   assert.equal((await anon.get('/api/admin/verify')).status, 200);

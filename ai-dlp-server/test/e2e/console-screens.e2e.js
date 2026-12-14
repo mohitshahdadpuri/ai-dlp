@@ -3,11 +3,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const { startServer, login, api } = require('../helpers');
+const { startServer, login, api, ingest } = require('../helpers');
 const { launch, openConsole, toast } = require('./console-helpers');
 
 async function seed(base, n, at = Date.now()) {
-  const a = api(base);
+  const a = ingest(base);
   const kinds = [
     { type: 'block', action: 'block', status: 'Blocked', tool: 'chatgpt', event: 'submit', policyId: 'pol-secrets-creds', items: [{ category: 'CredentialsAndSecrets', count: 2 }] },
     { type: 'redaction', action: 'redact', status: 'Redacted and sent', tool: 'gemini', event: 'paste', items: [{ category: 'EMAIL', count: 1 }] },

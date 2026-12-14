@@ -49,7 +49,7 @@ app.use((req, res, next) => {
     if (isPublicCorsRoute(method, req.path)) {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AIDLP-Ingest-Token');
     }
     res.setHeader('Vary', 'Origin');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -315,8 +315,9 @@ const overridesFile = path.join(logDir, 'policy-overrides.json');
 const customPoliciesFile = path.join(logDir, 'custom-policies.json');
 
 // The admin console and the policy-write / audit APIs require an admin.
-// Endpoint routes (GET /api/policies, POST /api/history, POST /api/file,
-// GET /health) stay public so agents can fetch policy and report events.
+// Endpoint routes (GET /api/policies, POST /api/file, GET /health) stay
+// public so agents can fetch policy. POST /api/history needs an ingest token
+// (AIDLP_INGEST_TOKEN, below) or an admin.
 //
 // Fail closed: there is no built-in password. Until AIDLP_ADMIN_USER,
 // AIDLP_ADMIN_PASS and AIDLP_SESSION_SECRET are all set, sign-in and every
@@ -332,6 +333,19 @@ const ADMIN_SESSION_SECRET = env('AIDLP_SESSION_SECRET');
 // accepted in the x-aidlp-admin-token header, never as a sign-in password.
 const ADMIN_API_TOKEN = env('AIDLP_ADMIN_TOKEN');
 const ADMIN_CONFIGURED = Boolean(ADMIN_USER && ADMIN_PASS && ADMIN_SESSION_SECRET);
+// Shared key(s) the extension sends in X-AIDLP-Ingest-Token when it records an
+// audit event. Comma-separated, so a new key can be rolled out before the old
+// one is removed. It can only add events to the log: it cannot read, export or
+// clear it, and it is not an admin credential. Fail closed: with no key set,
+// POST /api/history answers 503 for everyone but an admin.
+const INGEST_TOKENS = (env('AIDLP_INGEST_TOKEN') || '')
+    .split(',').map((t) => t.trim()).filter((t) => t.length > 0);
+const INGEST_TOKEN_MIN_LENGTH = 16;
+if (!INGEST_TOKENS.length) {
+    console.warn('Audit ingest DISABLED: set AIDLP_INGEST_TOKEN. POST /api/history answers 503 until then.');
+} else if (INGEST_TOKENS.some((t) => t.length < INGEST_TOKEN_MIN_LENGTH)) {
+    console.warn(`An AIDLP_INGEST_TOKEN value is shorter than ${INGEST_TOKEN_MIN_LENGTH} characters; use a long random value (openssl rand -hex 24).`);
+}
 const ADMIN_SESSION_TTL_MS = Math.max(60e3, Number(process.env.AIDLP_SESSION_TTL_MS) || 12 * 60 * 60 * 1000);
 const SESSION_COOKIE = 'aidlp_admin_session';
 const LOGIN_MAX_ATTEMPTS = Math.max(1, Number(process.env.AIDLP_LOGIN_MAX_ATTEMPTS) || 5);
@@ -893,15 +907,33 @@ app.get('/', (req, res) => res.redirect('/admin/'));
 // Old addresses of the console.
 app.get(['/dashboard', '/console', '/console/'], (req, res) => res.redirect(301, '/admin/'));
 
+// What an endpoint needs to enforce a policy. Everything else on a policy
+// (who changed it and when, its shipped defaults) is console bookkeeping and
+// only goes to a signed-in admin.
+const ENDPOINT_POLICY_FIELDS = [
+    'id', 'name', 'description', 'category', 'status', 'action', 'override',
+    'detectors', 'custom', 'placeholder', 'llmPrompt', 'llmExamples'
+];
+function endpointPolicy(p) {
+    const out = {};
+    for (const k of ENDPOINT_POLICY_FIELDS) if (p[k] !== undefined) out[k] = p[k];
+    return out;
+}
+
 app.get('/api/policies', (req, res) => {
-    res.json({
+    const body = {
         success: true,
         version: POLICY_VERSION,
         generatedAt: new Date().toISOString(),
-        versionUpdatedAt,
-        adminTokenRequired: true,
-        policies: POLICIES.map(decoratePolicy)
-    });
+        adminTokenRequired: true
+    };
+    if (adminFromRequest(req)) {
+        body.versionUpdatedAt = versionUpdatedAt;
+        body.policies = POLICIES.map(decoratePolicy);
+    } else {
+        body.policies = POLICIES.map(endpointPolicy);
+    }
+    res.json(body);
 });
 
 // Create one custom policy (including Ollama extraction rules).
@@ -1114,7 +1146,9 @@ app.post('/api/policies/:id/reset', requireAdmin, (req, res) => {
 // the matched values — a log of every card number detected would recreate the
 // leak this exists to prevent.
 //
-// Endpoints may POST events without signing in. Reading, exporting and
+// Endpoints POST events with the shared ingest token (AIDLP_INGEST_TOKEN); an
+// admin may POST too. Anyone else is refused, so the log cannot be filled
+// with forged events from the internet. Reading, exporting and
 // clearing the shared log is an admin action: the log says which policies
 // people bypass and why, and one user's "clear history" must not wipe
 // everyone's audit trail.
@@ -1177,7 +1211,26 @@ app.get('/api/stats', requireAdmin, (req, res) => {
     res.json({ success: true, ...historyQuery.computeStats(history, req.query.window) });
 });
 
+function ingestAllowed(req) {
+    const key = req.get('x-aidlp-ingest-token');
+    if (key && INGEST_TOKENS.some((t) => safeEqual(key, t))) return true;
+    // An admin signed in on the extension or a script with the admin token.
+    // Cookies are not accepted here: this route is open to any origin.
+    const header = req.get('x-aidlp-admin-token');
+    return Boolean(header && adminFromRequest(req));
+}
+
 app.post('/api/history', (req, res) => {
+    if (!ingestAllowed(req)) {
+        if (!INGEST_TOKENS.length) {
+            return res.status(503).json({
+                success: false,
+                message: 'Audit ingest is not configured on this server (set AIDLP_INGEST_TOKEN).',
+                ingestTokenRequired: true
+            });
+        }
+        return res.status(401).json({ success: false, message: 'Ingest token required', ingestTokenRequired: true });
+    }
     const e = req.body || {};
 
     if (!e.type) {
