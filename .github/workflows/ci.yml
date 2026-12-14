@@ -1,22 +1,21 @@
 name: CI
 
-# Runs every test suite the repo already has, on every pull request and on
-# pushes to main. The Rust native host is the part that ships to Windows PCs,
+# Runs every test suite the repo already has, on every pull request (and on
+# demand from the Actions tab). There is no separate run on main: the branch
+# rule on main requires each PR to be up to date with main and green before it
+# merges, so a run after the merge would test the same code again. The Rust native host is the part that ships to Windows PCs,
 # so it is built and tested on a Windows runner; the JavaScript suites
 # (server and extension) are plain Node and run on Linux.
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to the same PR cancels its older run. Runs on main are never
-# cancelled, so every merged commit gets a full result (two merges seconds
-# apart used to cancel the first one's run).
+# A newer push to the same PR cancels its older run. A manual run is never
+# cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
