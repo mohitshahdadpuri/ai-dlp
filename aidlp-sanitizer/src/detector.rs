@@ -5,6 +5,9 @@ use crate::llm::{LlmDetector, LlmResult, LlmStatus};
 use crate::text_scan::{CustomLlmDetector, PolicyIndex};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
@@ -31,7 +34,18 @@ pub struct NerConfig {
     pub model_dir: String,
     pub threshold: Option<f64>,
     pub max_chars: u64,
+    /// How long a prompt may wait for NER before it is reported as a timeout.
+    pub timeout_ms: u64,
+    /// Prompts longer than this are not run through NER at all and are
+    /// reported as a timeout, so a huge paste cannot hold the host for minutes.
+    pub max_input_chars: u64,
 }
+
+/// Default NER deadline. Below the extension's own 8 s scan budget, so the
+/// extension hears "timeout" from the host instead of giving up on it.
+pub const DEFAULT_NER_TIMEOUT_MS: u64 = 5000;
+/// Default NER input cap: five 4000-character chunks.
+pub const DEFAULT_NER_MAX_INPUT_CHARS: u64 = 20_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextConfig {
@@ -82,6 +96,12 @@ impl DetectorConfig {
                     .unwrap_or_else(|| "models/gliner".into()),
                 threshold: ner.get("threshold").and_then(Value::as_f64),
                 max_chars: ner.get("maxChars").and_then(Value::as_u64).unwrap_or(4000),
+                timeout_ms: ner.get("timeoutMs").and_then(Value::as_u64)
+                    .filter(|ms| *ms > 0)
+                    .unwrap_or(DEFAULT_NER_TIMEOUT_MS),
+                max_input_chars: ner.get("maxInputChars").and_then(Value::as_u64)
+                    .filter(|chars| *chars > 0)
+                    .unwrap_or(DEFAULT_NER_MAX_INPUT_CHARS),
             },
             context: ContextConfig {
                 enabled: context.get("enabled").and_then(Value::as_bool).unwrap_or(true),
@@ -105,6 +125,10 @@ pub trait EntityDetector: Send + Sync {
     fn name(&self) -> &str;
     fn detect(&self, text: &str, custom: &[CustomLlmDetector]) -> LlmResult;
     fn detect_patient(&self, text: &str) -> LlmResult;
+
+    /// Load any local model now rather than on the first prompt. Called once
+    /// on a background thread when the host starts.
+    fn warm(&self) {}
 
     fn scan_prompt<'a>(&self, text: &'a str, policies: &PolicyIndex) -> Detection<'a> {
         let entities = if policies.any_llm_detector_active() {
@@ -131,6 +155,114 @@ impl EntityDetector for LlmDetector {
 
     fn detect_patient(&self, text: &str) -> LlmResult {
         LlmDetector::detect_patient(self, text)
+    }
+}
+
+/// Puts a deadline and an input cap on a local model detector.
+///
+/// ONNX inference cannot be cancelled, so the work runs on a worker thread and
+/// the prompt waits for it only until the deadline. A prompt that outlives it
+/// is reported as `timeout`, which the extension treats as a failed AI check;
+/// the worker finishes in the background. At most `MAX_IN_FLIGHT` workers run
+/// at once, so a wedged model cannot pile up threads: past that, prompts are
+/// reported as `timeout` straight away.
+pub struct BoundedDetector {
+    inner: Arc<dyn EntityDetector>,
+    timeout: Duration,
+    max_input_chars: usize,
+    in_flight: Arc<AtomicUsize>,
+}
+
+const MAX_IN_FLIGHT: usize = 2;
+
+struct InFlight(Arc<AtomicUsize>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl BoundedDetector {
+    pub fn new(inner: Arc<dyn EntityDetector>, timeout_ms: u64, max_input_chars: u64) -> Self {
+        Self {
+            inner,
+            timeout: Duration::from_millis(timeout_ms.max(1)),
+            max_input_chars: usize::try_from(max_input_chars.max(1)).unwrap_or(usize::MAX),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn failed(&self, status: LlmStatus, started: Instant, error: String) -> LlmResult {
+        LlmResult {
+            status,
+            latency_ms: started.elapsed().as_millis() as u64,
+            error: Some(error),
+            ..LlmResult::disabled(self.inner.name())
+        }
+    }
+
+    fn run(&self, text: &str, work: impl FnOnce(&dyn EntityDetector, &str) -> LlmResult + Send + 'static) -> LlmResult {
+        let started = Instant::now();
+        let chars = text.chars().count();
+        if chars > self.max_input_chars {
+            return self.failed(LlmStatus::Timeout, started, format!(
+                "prompt is {chars} characters, over the {}-character NER limit; not scanned",
+                self.max_input_chars
+            ));
+        }
+        if self.in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            return self.failed(LlmStatus::Timeout, started,
+                "NER is still busy with earlier prompts".into());
+        }
+        let guard = InFlight(Arc::clone(&self.in_flight));
+        let inner = Arc::clone(&self.inner);
+        let text = text.to_owned();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("aidlp-ner".into()).spawn(move || {
+            let _guard = guard;
+            let _ = tx.send(work(inner.as_ref(), &text));
+        });
+        if let Err(e) = spawned {
+            return self.failed(LlmStatus::Down, started, format!("could not start NER: {e}"));
+        }
+        match rx.recv_timeout(self.timeout) {
+            Ok(mut result) => {
+                result.latency_ms = started.elapsed().as_millis() as u64;
+                result
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => self.failed(LlmStatus::Timeout, started, format!(
+                "NER did not finish within {} ms", self.timeout.as_millis()
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.failed(LlmStatus::Down, started, "NER stopped without an answer".into())
+            }
+        }
+    }
+}
+
+impl EntityDetector for BoundedDetector {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn detect(&self, text: &str, custom: &[CustomLlmDetector]) -> LlmResult {
+        let custom = custom.to_vec();
+        self.run(text, move |inner, text| inner.detect(text, &custom))
+    }
+
+    fn detect_patient(&self, text: &str) -> LlmResult {
+        self.run(text, |inner, text| inner.detect_patient(text))
+    }
+
+    fn warm(&self) {
+        self.inner.warm();
+    }
+
+    // As NerDetector does: image text also honours the admin's custom AI rules.
+    fn scan_patient<'a>(&self, text: &'a str, policies: &PolicyIndex) -> Detection<'a> {
+        Detection { entities: self.detect(text, policies.custom_llm_detectors()), context: None }
     }
 }
 
@@ -197,29 +329,50 @@ impl TieredDetector {
             let flagged = context.flagged_sentences.join("\n");
             llm.detect(&flagged, custom)
         });
+        // Tier 2 is required whenever it is switched on: if it could not run,
+        // the context policies it feeds were never checked.
+        let context_tier = LlmResult {
+            status: context.status,
+            error: (context.status != LlmStatus::Ok && context.status != LlmStatus::Disabled)
+                .then(|| "context model unavailable".to_owned()),
+            ..LlmResult::disabled("context")
+        };
         Detection {
-            entities: merge_results(std::iter::once(ner).chain(escalation)),
+            entities: merge_results(std::iter::once(ner).chain(escalation).chain([context_tier])),
             context: Some(context),
         }
     }
 }
 
+/// How bad a tier's status is: a tier that was not asked to run (disabled)
+/// says nothing, and a failed tier outweighs every tier that answered.
+fn severity(status: LlmStatus) -> u8 {
+    match status {
+        LlmStatus::Disabled => 0,
+        LlmStatus::Ok => 1,
+        LlmStatus::Timeout => 2,
+        LlmStatus::Down => 3,
+    }
+}
+
+/// Combine the tiers that ran. The status is the WORST status of the tiers
+/// that were asked to run, so one failed tier makes the whole check failed
+/// and the extension fails closed; entities from tiers that did answer are
+/// still kept.
 fn merge_results(results: impl IntoIterator<Item = LlmResult>) -> LlmResult {
     let mut combined = LlmResult::disabled(Engine::Tiered.as_str());
     let mut seen = HashSet::new();
     for result in results {
         combined.latency_ms += result.latency_ms;
-        if result.status == LlmStatus::Ok {
-            combined.status = LlmStatus::Ok;
-            combined.error = None;
-            combined.endpoint = None;
-            combined.entities.extend(result.entities.into_iter().filter(|entity| {
-                seen.insert((entity.kind.clone(), entity.value.clone()))
-            }));
-        } else if combined.status == LlmStatus::Disabled && result.status != LlmStatus::Disabled {
+        if severity(result.status) > severity(combined.status) {
             combined.status = result.status;
             combined.error = result.error;
             combined.endpoint = result.endpoint;
+        }
+        if result.status == LlmStatus::Ok {
+            combined.entities.extend(result.entities.into_iter().filter(|entity| {
+                seen.insert((entity.kind.clone(), entity.value.clone()))
+            }));
         }
     }
     combined
@@ -228,6 +381,11 @@ fn merge_results(results: impl IntoIterator<Item = LlmResult>) -> LlmResult {
 impl EntityDetector for TieredDetector {
     fn name(&self) -> &str {
         Engine::Tiered.as_str()
+    }
+
+    fn warm(&self) {
+        self.ner.warm();
+        self.context.warm();
     }
 
     fn detect(&self, text: &str, custom: &[CustomLlmDetector]) -> LlmResult {
@@ -277,6 +435,8 @@ mod tests {
             assert_eq!(config.ner.model_dir, "models/gliner");
             assert_eq!(config.ner.threshold, None);
             assert_eq!(config.ner.max_chars, 4000);
+            assert_eq!(config.ner.timeout_ms, DEFAULT_NER_TIMEOUT_MS);
+            assert_eq!(config.ner.max_input_chars, DEFAULT_NER_MAX_INPUT_CHARS);
             assert!(config.context.enabled);
             assert_eq!(config.context.threshold, 0.40);
             assert_eq!(config.context.action, "warn");
@@ -291,12 +451,16 @@ mod tests {
         ] {
             let file = json!({
                 "engine": value,
-                "ner": {"modelDir": "demo", "threshold": 0.7, "maxChars": 6000},
+                "ner": {"modelDir": "demo", "threshold": 0.7, "maxChars": 6000,
+                        "timeoutMs": 2500, "maxInputChars": 9000},
                 "context": {"enabled": false, "threshold": 0.8, "action": "block", "escalateToLlm": true}
             });
             let config = DetectorConfig::from_sources(Some(&file), |_| None);
             assert_eq!(config.engine, expected);
-            assert_eq!(config.ner, NerConfig { model_dir: "demo".into(), threshold: Some(0.7), max_chars: 6000 });
+            assert_eq!(config.ner, NerConfig {
+                model_dir: "demo".into(), threshold: Some(0.7), max_chars: 6000,
+                timeout_ms: 2500, max_input_chars: 9000,
+            });
             assert_eq!(config.context, ContextConfig {
                 enabled: false, threshold: 0.8, action: "block".into(), escalate_to_llm: true,
             });
@@ -351,9 +515,35 @@ mod tests {
                 ..LlmResult::disabled("tier two")
             },
         ]);
-        assert_eq!(result.status, LlmStatus::Ok);
+        // One tier timed out, so the check as a whole did not complete, even
+        // though the others answered. Their entities are still kept.
+        assert_eq!(result.status, LlmStatus::Timeout);
         assert_eq!(result.latency_ms, 14);
         assert_eq!(result.entities, [first, second]);
+    }
+
+    #[test]
+    fn merged_status_is_the_worst_of_the_tiers_that_ran() {
+        let tier = |status| LlmResult { status, ..LlmResult::disabled("tier") };
+        use LlmStatus::*;
+        for (statuses, expected) in [
+            (vec![], Disabled),
+            (vec![Disabled, Disabled], Disabled),
+            (vec![Ok, Disabled], Ok),
+            (vec![Disabled, Ok, Ok], Ok),
+            (vec![Ok, Timeout], Timeout),
+            (vec![Timeout, Ok], Timeout),
+            (vec![Ok, Down, Timeout], Down),
+            (vec![Down, Ok], Down),
+        ] {
+            let merged = merge_results(statuses.iter().map(|status| tier(*status)));
+            assert_eq!(merged.status, expected, "{statuses:?}");
+        }
+        let failed = merge_results([
+            LlmResult { status: Ok, ..LlmResult::disabled("ner") },
+            LlmResult { status: Down, error: Some("refused".into()), ..LlmResult::disabled("llm") },
+        ]);
+        assert_eq!(failed.error.as_deref(), Some("refused"));
     }
 
     #[test]
@@ -432,4 +622,141 @@ mod tests {
         }
     }
 
+    /// Stands in for a local model: optionally slow, as a cold load or a long
+    /// prompt on a slow CPU is, and records what it was asked to scan.
+    struct SlowDetector {
+        delay: Duration,
+        calls: Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    impl EntityDetector for SlowDetector {
+        fn name(&self) -> &str {
+            "slow"
+        }
+
+        fn detect(&self, text: &str, _: &[CustomLlmDetector]) -> LlmResult {
+            std::thread::sleep(self.delay);
+            self.calls.lock().unwrap().push(text.chars().count());
+            LlmResult { status: LlmStatus::Ok, ..LlmResult::disabled("slow") }
+        }
+
+        fn detect_patient(&self, text: &str) -> LlmResult {
+            self.detect(text, &[])
+        }
+    }
+
+    fn bounded(delay_ms: u64, timeout_ms: u64, max_chars: u64) -> (BoundedDetector, Arc<std::sync::Mutex<Vec<usize>>>) {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inner = SlowDetector { delay: Duration::from_millis(delay_ms), calls: Arc::clone(&calls) };
+        (BoundedDetector::new(Arc::new(inner), timeout_ms, max_chars), calls)
+    }
+
+    #[test]
+    fn bounded_detector_passes_through_answers_inside_the_deadline() {
+        let (detector, calls) = bounded(0, 2000, 100);
+        let result = detector.detect("Jane Smith", &[]);
+        assert_eq!(result.status, LlmStatus::Ok);
+        assert_eq!(detector.detect_patient("Jane").status, LlmStatus::Ok);
+        assert_eq!(*calls.lock().unwrap(), [10, 4]);
+    }
+
+    #[test]
+    fn cold_start_or_slow_prompt_reports_timeout_not_clean() {
+        let (detector, _) = bounded(1500, 100, 1000);
+        let started = Instant::now();
+        let result = detector.detect("Jane Smith lives at 12 Oak Street", &[]);
+        assert_eq!(result.status, LlmStatus::Timeout);
+        assert!(result.entities.is_empty());
+        assert!(result.error.as_deref().is_some_and(|e| e.contains("did not finish within 100 ms")));
+        // The prompt waits for the deadline, not for the model.
+        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn stuck_model_does_not_pile_up_workers() {
+        let (detector, _) = bounded(1500, 50, 1000);
+        for _ in 0..MAX_IN_FLIGHT {
+            assert_eq!(detector.detect("one", &[]).status, LlmStatus::Timeout);
+        }
+        let started = Instant::now();
+        let busy = detector.detect("two", &[]);
+        assert_eq!(busy.status, LlmStatus::Timeout);
+        assert!(busy.error.as_deref().is_some_and(|e| e.contains("still busy")));
+        assert!(started.elapsed() < Duration::from_millis(40), "busy answer should not wait");
+    }
+
+    #[test]
+    fn prompt_over_the_input_cap_is_not_scanned_and_reports_timeout() {
+        let (detector, calls) = bounded(0, 2000, 10);
+        assert_eq!(detector.detect("0123456789", &[]).status, LlmStatus::Ok);
+        // Characters, not bytes: ten non-ASCII characters are still inside the cap.
+        assert_eq!(detector.detect("éééééééééé", &[]).status, LlmStatus::Ok);
+        let long = detector.detect("01234567890", &[]);
+        assert_eq!(long.status, LlmStatus::Timeout);
+        assert!(long.error.as_deref().is_some_and(|e| e.contains("over the 10-character NER limit")));
+        assert_eq!(detector.detect_patient(&"x".repeat(11)).status, LlmStatus::Timeout);
+        assert_eq!(*calls.lock().unwrap(), [10, 10], "over-cap prompts never reach the model");
+    }
+
+    #[test]
+    fn tiered_engine_with_missing_models_fails_the_ai_check() {
+        let config = DetectorConfig::from_sources(Some(&json!({
+            "engine": "tiered",
+            "ner": {"modelDir": "missing-gliner-tiered-fixture"}
+        })), |_| None);
+        struct NoModel;
+        impl crate::context::Embedder for NoModel {
+            fn embed(&self, _: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+                anyhow::bail!("MiniLM is unavailable")
+            }
+        }
+        for context_model_present in [true, false] {
+            let detector = build_detector(
+                config.engine,
+                || Box::new(BoundedDetector::new(
+                    Arc::new(crate::ner::NerDetector::new(config.ner.clone())),
+                    config.ner.timeout_ms,
+                    config.ner.max_input_chars,
+                )),
+                || ContextDetector::new(config.context.clone(), if context_model_present {
+                    Box::new(ScriptedEmbedder)
+                } else {
+                    Box::new(NoModel)
+                }),
+                || panic!("escalation is off by default"),
+            );
+            let policy = PolicyIndex::from_json(None);
+            let scan = detector.scan_prompt("Ordinary note for Jane Smith.", &policy);
+            // Down, which the extension's policy engine treats as a failed AI
+            // check and blocks on: never "disabled", which it sends as clean.
+            assert_eq!(scan.entities.status, LlmStatus::Down);
+            assert_eq!(scan.entities.to_json()["status"], "down");
+            assert_eq!(
+                scan.context.unwrap().status,
+                if context_model_present { LlmStatus::Ok } else { LlmStatus::Down }
+            );
+        }
+    }
+
+    #[test]
+    fn missing_context_model_alone_fails_the_ai_check() {
+        struct NoModel;
+        impl crate::context::Embedder for NoModel {
+            fn embed(&self, _: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+                anyhow::bail!("MiniLM is unavailable")
+            }
+        }
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let detector = build_detector(
+            Engine::Tiered,
+            || Box::new(RecordingDetector { name: "ner", calls: Arc::clone(&calls) }),
+            || ContextDetector::new(ContextConfig {
+                enabled: true, threshold: 0.4, action: "warn".into(), escalate_to_llm: false,
+            }, Box::new(NoModel)),
+            || panic!("escalation is off"),
+        );
+        let scan = detector.scan_prompt("Ordinary sentence.", &PolicyIndex::from_json(None));
+        assert_eq!(scan.entities.status, LlmStatus::Down);
+        assert_eq!(scan.entities.error.as_deref(), Some("context model unavailable"));
+    }
 }

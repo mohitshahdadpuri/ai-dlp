@@ -17,13 +17,18 @@
     .\build-msi.ps1 -Version 0.2.0
     .\build-msi.ps1 -SkipBuild            # binary is already current
     .\build-msi.ps1 -IncludeOcrModels     # +21 MB, only for the OCR subcommands
-    .\build-msi.ps1 -IncludeNerModels     # optional Tier 1 GLiNER + Tier 2 MiniLM models
+    .\build-msi.ps1 -WithoutNerModels # no Tier 1 GLiNER / Tier 2 MiniLM models (see below)
     # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0).
     # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
     # Ship onnx/model_uint8.onnx (349 MB, U8U8) for all x86 CPUs.
     # Place it directly in models\gliner with tokenizer.json and gliner_config.json.
     # model_int8.onnx and model_quantized.onnx are accepted but require VNNI for accuracy. model.onnx is also accepted.
     # MiniLM comes from .fastembed_cache\models--Qdrant--all-MiniLM-L6-v2-onnx (crate dir or FASTEMBED_CACHE_DIR).
+    # The models ship by default. The bundled aidlp-host.json runs the tiered
+    # engine, and since the host fails closed, a build without the models
+    # blocks every prompt that an AI policy enforces. -WithoutNerModels is for
+    # a regex-only host: set detector.engine to "regex" in its aidlp-host.json.
+    # -IncludeNerModels is still accepted and does nothing (it is the default).
 #>
 [CmdletBinding()]
 param(
@@ -36,6 +41,7 @@ param(
     # extension's use case. Pass this if the CLI subcommands matter too.
     [switch]$IncludeOcrModels,
     [switch]$IncludeNerModels,
+    [switch]$WithoutNerModels,
 
     [string]$ExeName = 'AIDLPAssist.exe',
     [string]$Triple = 'x86_64-pc-windows-msvc'
@@ -140,7 +146,7 @@ if ($IncludeOcrModels) {
     }
 }
 
-# The cached MiniLM snapshot (Tier 2 context model) that -IncludeNerModels also
+# The cached MiniLM snapshot (Tier 2 context model) that the default build also
 # bundles: refs\main plus snapshots\<revision>, the layout the host reads from
 # .fastembed_cache beside the exe. FASTEMBED_CACHE_DIR wins over the crate's
 # own .fastembed_cache (where 'cargo test' leaves it).
@@ -166,11 +172,14 @@ function Find-MiniLmCache([string]$CrateDir) {
     }
     return $null
 }
-$miniLmMissing = 'MiniLM (Tier 2) cache not found. Run the host or cargo test once with network access to fill aidlp-sanitizer\.fastembed_cache, or set FASTEMBED_CACHE_DIR; tiered mode will run without Tier 2 until it is present.'
+$miniLmMissing = 'MiniLM (Tier 2) cache not found. Run the host or cargo test once with network access to fill aidlp-sanitizer\.fastembed_cache, or set FASTEMBED_CACHE_DIR, or pass -WithoutNerModels for a build without models.'
 
 $nerPayload = @()
 $miniLm = $null
-if ($IncludeNerModels) {
+if ($WithoutNerModels) {
+    Write-Warning 'Building WITHOUT the GLiNER and MiniLM models. The bundled aidlp-host.json runs the tiered engine, which now fails closed: prompts an AI policy enforces will be blocked. Set detector.engine to "regex" for a regex-only host.'
+}
+else {
     $nerDir = Join-Path $crateRoot 'models\gliner'
     $nerModelNames = 'model_uint8.onnx', 'model_quantized.onnx', 'model_int8.onnx', 'model.onnx'
     $nerModel = $nerModelNames | Where-Object {
@@ -184,11 +193,12 @@ if ($IncludeNerModels) {
             Sort-Object Name)
     }
     else {
-        Write-Warning "-IncludeNerModels was passed but the GLiNER files are missing or incomplete in $nerDir."
+        Write-Warning "The GLiNER files are missing or incomplete in $nerDir."
         Write-Warning "Download onnx/model_uint8.onnx (U8U8), tokenizer.json and gliner_config.json from https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629."
+        throw "The default build ships the NER models. Add them as above, or pass -WithoutNerModels for a build without them."
     }
     $miniLm = Find-MiniLmCache $crateRoot
-    if (-not $miniLm) { Write-Warning $miniLmMissing }
+    if (-not $miniLm) { throw $miniLmMissing }
 }
 
 $payloadWxs = Join-Path $objDir 'payload.wxs'

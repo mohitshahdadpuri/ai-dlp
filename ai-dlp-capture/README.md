@@ -299,8 +299,9 @@ endpoint DLP tool promises.
 - Text has **its own host connection**, separate from file jobs, so a prompt is
   never queued behind a long PDF.
 - **No fallback to the server.** A missing or broken host is a failed scan, and
-  `failOpen` decides — quietly posting the prompt to a server would undo the
-  point of the change. The host must be registered (below) for prompts to be
+  `failOpen` decides (off by default, so the prompt is held) — quietly
+  posting the prompt to a server would undo the point of the change. A scan
+  that times out in the page follows the same setting. The host must be registered (below) for prompts to be
   scanned at all.
 - The host logs counts only (`chars=… removed=… warned=…`), never the prompt or
   a matched value. `node test/host-text-e2e.js` checks that against a real build.
@@ -581,7 +582,7 @@ almost certainly wants `false`.
 - Stop the server, type `my PAN is ABCPD1234E` → the PAN is **still** removed
   (prompts are scanned locally; the server is only needed for policies and history).
 - Unregister the host (or rename the exe), press Enter → the scan fails and
-  `failOpen` decides; DevTools shows **no** request carrying the prompt.
+  `failOpen` decides (held by default); DevTools shows **no** request carrying the prompt.
 - Shift+Enter → newline, never gated.
 
 ## Known limitations

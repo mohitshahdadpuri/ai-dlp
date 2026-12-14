@@ -636,8 +636,17 @@ impl EntityDetector for NerDetector {
     fn detect(&self, text: &str, custom: &[CustomLlmDetector]) -> LlmResult {
         let started = Instant::now();
         let mut result = LlmResult::disabled(self.name());
-        let Ok(model) = self.model() else {
-            return result;
+        // The engine was configured to run NER, so a missing model is a failed
+        // check, not a switched-off one: report it as down and let the
+        // extension fail closed instead of sending the prompt as clean.
+        let model = match self.model() {
+            Ok(model) => model,
+            Err(reason) => {
+                result.status = LlmStatus::Down;
+                result.error = Some(reason.clone());
+                result.latency_ms = started.elapsed().as_millis() as u64;
+                return result;
+            }
         };
         let labels = labels(model.config.profile, custom);
         let max_chars = self.config.max_chars.clamp(1, usize::MAX as u64) as usize;
@@ -659,6 +668,10 @@ impl EntityDetector for NerDetector {
 
     fn detect_patient(&self, text: &str) -> LlmResult {
         self.detect(text, &[])
+    }
+
+    fn warm(&self) {
+        let _ = self.model();
     }
 
     fn scan_patient<'a>(&self, text: &'a str, policies: &PolicyIndex) -> Detection<'a> {
@@ -911,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_model_is_disabled_and_failure_is_cached() {
+    fn missing_model_is_down_and_failure_is_cached() {
         let config = DetectorConfig::from_sources(None, |_| None);
         let detector = NerDetector::new(NerConfig {
             model_dir: "missing-gliner-test-fixture".into(),
@@ -921,7 +934,8 @@ mod tests {
             detector.detect("Anne Marie", &[]),
             detector.detect_patient("Anne Marie"),
         ] {
-            assert_eq!(result.status, LlmStatus::Disabled);
+            assert_eq!(result.status, LlmStatus::Down);
+            assert!(result.error.as_deref().is_some_and(|e| e.contains("model unavailable")));
             assert!(result.entities.is_empty());
         }
         assert!(

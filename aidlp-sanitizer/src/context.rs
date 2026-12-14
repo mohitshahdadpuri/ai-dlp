@@ -458,6 +458,26 @@ impl ContextDetector {
             .collect())
     }
 
+    fn centroids(&self) -> Result<&Vec<Vec<f32>>, &String> {
+        self.centroids
+            .get_or_init(|| {
+                self.build_centroids().map_err(|error| {
+                    let reason = format!("{error:#}");
+                    hlog!(crate::LOG_WARN, "context model unavailable: {}", reason);
+                    reason
+                })
+            })
+            .as_ref()
+    }
+
+    /// Load MiniLM and embed the prototypes now, so the first prompt does not
+    /// pay for it. Does nothing when the tier is switched off.
+    pub fn warm(&self) {
+        if self.config.enabled {
+            let _ = self.centroids();
+        }
+    }
+
     pub fn score<'a>(&self, text: &'a str) -> ContextReport<'a> {
         let started = Instant::now();
         if !self.config.enabled {
@@ -467,15 +487,10 @@ impl ContextDetector {
         if sentences.is_empty() {
             return ContextReport::with_status(LlmStatus::Ok, started);
         }
-        let centroids = self.centroids.get_or_init(|| {
-            self.build_centroids().map_err(|error| {
-                let reason = format!("{error:#}");
-                hlog!(crate::LOG_WARN, "context model unavailable: {}", reason);
-                reason
-            })
-        });
-        let Ok(centroids) = centroids else {
-            return ContextReport::with_status(LlmStatus::Disabled, started);
+        // A switched-on tier with no model is a failed check, not an absent
+        // one: report it as down so the extension fails closed.
+        let Ok(centroids) = self.centroids() else {
+            return ContextReport::with_status(LlmStatus::Down, started);
         };
         let embeddings = match self.embedder.embed(&sentences) {
             Ok(embeddings) if embeddings.len() == sentences.len() => embeddings,

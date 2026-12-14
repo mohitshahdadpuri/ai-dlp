@@ -143,8 +143,10 @@
     // After redacting, send immediately or hand back to the user? Handing back
     // means they see what was removed before it goes — safer, one extra Enter.
     sendAfterRedact: false,
-    // Scanner unreachable: let it through, or refuse?
-    failOpen: true,
+    // Scanner unreachable, or it did not answer in time: let the prompt
+    // through, or hold it? Held by default: a DLP check that waves a prompt
+    // through whenever it is slow or broken protects nothing on a bad day.
+    failOpen: false,
     showPanel: true,
     // AI tools beyond the ones adapters.js ships with.
     //
@@ -741,6 +743,9 @@
       }
 
       if (v.llm && (v.llm.status === 'timeout' || v.llm.status === 'down')) llmFailed = true;
+      // An older host reports a missing local model as 'disabled' and lists
+      // it here. The model was meant to run, so that is a failed check too.
+      if (v.llm && Array.isArray(v.llm.missingModels) && v.llm.missingModels.length) llmFailed = true;
 
       for (const w of Array.isArray(v.warnings) ? v.warnings : []) {
         if (!w || !w.pattern) continue;
