@@ -31,3 +31,8 @@ node_modules/
 # Python
 __pycache__/
 *.py[cod]
+
+# Local environment files (never commit real secrets)
+.env
+.env.*
+!.env.example

@@ -198,6 +198,23 @@ cd install
 
 Needs [Inno Setup 6](https://jrsoftware.org/isdl.php) on the build machine —
 nothing on the target machine. The result lands in `aidlp-sanitizer/dist/`.
+The script finds `ISCC.exe` under Program Files, under
+`%LOCALAPPDATA%\Programs\Inno Setup 6` (where `winget install
+JRSoftware.InnoSetup` puts a per-user install), or on `PATH`; `-Iscc <path>`
+overrides all three.
+
+The default build bundles both model tiers, so fill them first, once per build
+machine (see [Local GLiNER detection](#local-gliner-detection) for the GLiNER files). `cargo test` does
+**not** create the MiniLM cache: the Tier 2 tests run offline. Fill it with
+Hugging Face Hub, from `aidlp-sanitizer`:
+
+```powershell
+python -m pip install huggingface_hub
+python -c "from huggingface_hub import snapshot_download; snapshot_download('Qdrant/all-MiniLM-L6-v2-onnx', cache_dir=r'.fastembed_cache')"
+```
+
+The scripts read `.fastembed_cache` in the crate, or `FASTEMBED_CACHE_DIR` if
+it is set.
 
 This one installs **per-user** (no UAC, HKCU) and is the right choice for a
 workstation set up by hand. The MSI above is the right choice for a fleet.
@@ -313,6 +330,12 @@ never waits behind a file job.
   Each entry's `"detector"` is the name policies use (`PAN`, `CreditCard`,
   `EMAIL`, …); older files without it are mapped by label. Compiled once per
   process and rebuilt when the file changes.
+- Secret detectors (`ApiKey`, `JWT`, `PrivateKey`, `Password`) cover common
+  provider key formats, JWTs, PEM private key blocks, `password=...` style
+  pairs and passwords inside connection strings. A pattern with a
+  `(?P<value>...)` group reports only that group, so `password=` stays and only
+  the secret is removed; the `"secret"` validator drops words, masks such as
+  `********` and env-variable names.
 - `replace` tokens are `[LABEL_xxxxxx]` from `sha256(salt + "\0" + value)`. The
   salt is `AIDLP_HASH_SALT`, else `"hashSalt"` in `aidlp-host.json`, else one
   generated once and kept in `%LOCALAPPDATA%\AIDLP\hash-salt` — stable, so a

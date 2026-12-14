@@ -8,6 +8,7 @@ const { spawn } = require('child_process');
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const SESSION_SECRET = 'test-session-secret-0123456789abcdef0123';
+const INGEST_TOKEN = 'test-ingest-token-0123456789abcdef';
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -28,6 +29,7 @@ async function startServer(env = {}, { logDir } = {}) {
       PORT: String(port), HOST: '127.0.0.1', AIDLP_LOG_DIR: dir,
       AIDLP_ADMIN_USER: 'admin', AIDLP_ADMIN_PASS: 'secret-pass-42',
       AIDLP_SESSION_SECRET: SESSION_SECRET, AIDLP_ADMIN_TOKEN: '',
+      AIDLP_INGEST_TOKEN: INGEST_TOKEN,
       ...env
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -91,4 +93,9 @@ function api(base, token, opts = {}) {
   };
 }
 
-module.exports = { startServer, login, loginCookie, api, SESSION_SECRET };
+// An endpoint recording audit events the way the extension does.
+function ingest(base, key = INGEST_TOKEN) {
+  return api(base, null, { headers: { 'x-aidlp-ingest-token': key } });
+}
+
+module.exports = { startServer, login, loginCookie, api, ingest, SESSION_SECRET, INGEST_TOKEN };

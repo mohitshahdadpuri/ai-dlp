@@ -105,6 +105,7 @@ Environment variables the server reads:
 | `AIDLP_ADMIN_USER` / `AIDLP_ADMIN_PASS` | **required** admin console sign-in; the server fails closed (admin routes answer 503) until set |
 | `AIDLP_SESSION_SECRET` | **required** separate random secret that signs admin sessions (`openssl rand -hex 32`) |
 | `AIDLP_ADMIN_TOKEN` | optional automation token, accepted only in the `x-aidlp-admin-token` header |
+| `AIDLP_INGEST_TOKEN` | key the extension sends (popup → Audit key) to add history events; `POST /api/history` answers 503 until set |
 
 Load order matters: `policy.js` must come before `content.js`, which refuses to
 run without it rather than falling back to hardcoded behaviour.

@@ -8,6 +8,10 @@ pub(crate) enum Validator {
     Imei,
     Gstin,
     Pan,
+    /// A password or token value: drops prose ("Password: Required"),
+    /// masks ("********") and references to a value kept elsewhere
+    /// ("config.db.password", "DB_PASSWORD").
+    Secret,
 }
 
 impl Validator {
@@ -18,11 +22,22 @@ impl Validator {
             "luhn" => Self::Luhn,
             "gstin" => Self::Gstin,
             "pan" => Self::Pan,
+            "secret" => Self::Secret,
             _ => return None,
         })
     }
 
+    /// Card checksums: a failed match may be a valid number with a CVV or
+    /// expiry run on, so the caller tries shorter spans. Other IDs have a
+    /// fixed shape, where a shorter span would be a different number.
+    pub(crate) fn retries_shorter_span(self) -> bool {
+        matches!(self, Self::Luhn | Self::Imei)
+    }
+
     pub(crate) fn accepts(self, candidate: &str) -> bool {
+        if let Self::Secret = self {
+            return secret(candidate);
+        }
         let value: String = candidate
             .chars()
             .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '/' | '.'))
@@ -34,6 +49,7 @@ impl Validator {
             Self::Imei => bytes.len() == 15 && luhn(bytes),
             Self::Gstin => gstin(bytes),
             Self::Pan => pan(bytes),
+            Self::Secret => unreachable!("checked above"),
         }
     }
 }
@@ -83,6 +99,46 @@ fn luhn(value: &[u8]) -> bool {
             })
             .sum::<u32>()
             .is_multiple_of(10)
+}
+
+/// True when `value` reads like a real secret rather than a word, a mask or
+/// the name of where a secret is kept.
+fn secret(value: &str) -> bool {
+    let value = value.trim();
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() < 6 {
+        return false;
+    }
+    // "********", "xxxxxxxx", "........"
+    if chars.iter().all(|c| c.eq_ignore_ascii_case(&chars[0])) {
+        return false;
+    }
+    // config.db.password, process.env.DB_PASS, settings.secret_key
+    let is_ident = |part: &str| {
+        let mut it = part.chars();
+        it.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && it.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let parts: Vec<&str> = value.split('.').collect();
+    if parts.len() > 1 && parts.iter().all(|p| is_ident(p))
+        && parts.iter().any(|p| p.chars().any(|c| c.is_ascii_lowercase()))
+    {
+        return false;
+    }
+    // DB_PASSWORD, API_KEY: an environment variable's name, not its value.
+    if value.contains('_')
+        && value.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && value.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    {
+        return false;
+    }
+    let digit = chars.iter().any(char::is_ascii_digit);
+    let symbol = chars.iter().any(|c| !c.is_alphanumeric());
+    // Upper case anywhere but the first letter: "hUnTeR", not "Required".
+    let inner_upper = chars.iter().skip(1).any(|c| c.is_uppercase())
+        && chars.iter().any(|c| c.is_lowercase());
+    // A long run of letters alone is still a likely token.
+    digit || symbol || inner_upper || chars.len() >= 16
 }
 
 fn pan(value: &[u8]) -> bool {
@@ -173,5 +229,18 @@ mod tests {
             assert!(!Validator::Luhn.accepts(value), "{value}");
         }
         assert!(!Validator::Verhoeff.accepts("034567890126"));
+    }
+
+    #[test]
+    fn secret_values_keep_real_secrets_and_drop_words_masks_and_references() {
+        for real in ["S3cr3tPass", "hunter2", "p@ssw0rd!", "hUnTeR", "correcthorsebatterystaple",
+                     "eyJhbGciOiJIUzI1NiJ9", "Tr0ub4dor&3", "MzQ1Njc4OTA="] {
+            assert!(Validator::Secret.accepts(real), "{real}");
+        }
+        for not_secret in ["Required", "required", "optional", "********", "xxxxxxxx", "......",
+                           "config.db.password", "process.env.DB_PASSWORD", "DB_PASSWORD",
+                           "API_KEY", "12345", "hidden"] {
+            assert!(!Validator::Secret.accepts(not_secret), "{not_secret}");
+        }
     }
 }
