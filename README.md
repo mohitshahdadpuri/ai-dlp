@@ -20,10 +20,12 @@ sensitive content leaving the browser**:
 
 ## Load it (Chrome or Edge)
 
-1. Start the stub service: `cd ../ai-dlp-server && node server.js`
+1. Start the policy server: `cd ai-dlp-server && node server.js`
 2. `chrome://extensions` (or `edge://extensions`) → **Developer mode** →
-   **Load unpacked** → select this folder.
-3. Open a supported tool. The page console should print
+   **Load unpacked** → select the `ai-dlp-capture` folder.
+3. Install the local host (`aidlp-sanitizer`, see its README). Prompts and
+   files are scanned by it on the PC; without it, prompts are held, not sent.
+4. Open a supported tool. The page console should print
    `[AI-DLP] gate active on ChatGPT (chatgpt.com)`.
 
 > After any change: reload the extension **and** refresh the tab. An open tab
@@ -31,71 +33,52 @@ sensitive content leaving the browser**:
 
 ## Layout
 
-Two separate deployables, plus one throwaway spike. The deployables share
-nothing at runtime — they only agree on the HTTP contract, so they can live on
-different machines.
+Three parts. The extension and the server share nothing at runtime — they only
+agree on the HTTP contract, so they can live on different machines. The local
+host talks to the extension over Chrome native messaging and never to the
+server.
 
 ```
-server/                  ← the Node API. Runs on a host, `npm start`.
-  server.js                the whole API: /api/file (name check), /api/policies, /api/history, /health
-  package.json             express + multer
-  package-lock.json
-  logs/                    created at run time — history.json, policy-overrides.json
-
-extension/               ← load unpacked in Chrome (chrome://extensions → Load unpacked)
+ai-dlp-capture/          ← the Chrome/Edge extension; load unpacked (chrome://extensions → Load unpacked)
   manifest.json            MV3 manifest; declares the content scripts and the toolbar popup
   background.js            service worker — THE ONLY code that touches the network
   content.js               detection, buffering, both gates, redaction, enforcement
-  policy.js                policy engine — allow/warn/redact/block, history, role state
+  policy.js                policy engine — allow/warn/redact/replace/block, history, role state
   adapters.js              per-site selectors — the only place site-specific knowledge lives
   discovery.js             finds the message box and Send button when every adapter selector misses
   panel.js                 the floating console — action history + applied policies
-  popup.html / popup.js    toolbar popup — role, admin token, DLP server URL
-  icons/                   icon16/32/48/128.png — generated, see tools/
-  tools/make-icons.py      regenerates the icons from one definition
-  package.json             devDependency only (jsdom, for the UI tests)
-  test/
-    capture-test.js        144 assertions — `npm test`
-    panel-ui-test.js       console DOM tests in jsdom — `npm i && npm run test:ui`
-    inspect-page.js        paste into a site's console to discover its real selectors
+  native.js                the local scan engine — native messaging to the Rust host
+  popup.html / popup.js    toolbar popup — scan engine, DLP server, audit key, local host, role
+  test/                    `npm test` (unit suites) and `npm run test:ui` (console DOM tests)
+  README.md                the full extension guide
 
-ai-dlp-spike-day0/       ← Phase 3 Day-0 spike. NOT a deployable, nothing imports it.
-  extension/               a second, separate MV3 extension — load unpacked to run the probe
-    manifest.json            no static content_scripts; everything is registered at runtime
-    background.js            dynamic MAIN-world registration, verdict service, findings store
-    bridge.js                ISOLATED world — MessageChannel seam to chrome.runtime
-    shim-core.js             pure logic: site/endpoint matching, body shape, path rewrite
-    net-shim.js              MAIN world — wraps fetch / XHR / sendBeacon / WebSocket
-    report.html / report.js  findings view and mode switch (the toolbar popup)
-  harness/
-    server.js                zero-dependency two-origin server — :8081 app, :8082 storage
-    app.html                 reproduces the request shapes without a ChatGPT account
-  test/
-    shim-core-test.js        48 assertions — `npm test`
-    registration-test.js     38 assertions — the worker and the registration call
-  README.md                  the runbook, the eight questions, and the findings so far
+ai-dlp-server/           ← the Node policy and audit server, `npm start`. Also serves the admin console
+  server.js                /api/file (name check only), /api/policies, /api/history, /api/admin/*, /health
+  README.md                endpoints, sign-in, audit key, hosting
+
+aidlp-sanitizer/         ← the local Rust host, AIDLPAssist.exe: scans prompts and files on the PC
+  patterns.json            the detectors (cards, IDs, contact details, API keys, passwords, …)
+  aidlp-host.json          host settings, including the detector engine (`tiered` by default)
+  install/                 Windows installer, MSI and portable builds
+  README.md                the host guide
+
+testing/                 ← manual test cases (TEST-CASES.md), verify.js and the browser end-to-end suite
+eval/                    ← detection-accuracy evaluation sets and results
+demo/                    ← demo prompts with made-up data
+docs/                    ← product assessment and the tiered detection plan
 ```
 
-`ai-dlp-spike-day0/` answers one question — whether Phase 3 enforcement moves
-from DOM events to the network layer — and is then thrown away. It is a
-**separate extension**: loading it does not affect `ai-dlp-capture/`, and the
-two can be loaded at once. Start at its README, not at its code.
+CI (`.github/workflows/ci.yml`) runs the host, server and extension test suites
+on every pull request and on demand from the Actions tab.
 
-**Which file goes where, at a glance:**
+The extension and the server are wired together by the **DLP server** field in
+the toolbar popup, which points the extension at wherever
+`ai-dlp-server/server.js` is listening. It is stored per-browser, so one build
+serves every environment. `Test connection` probes `/health` without saving.
+The server checks upload names only, so it always reports that it has no virus
+scanner.
 
-| Goes in `server/` | Goes in `extension/` |
-| --- | --- |
-| `server.js` | `manifest.json`, `background.js`, `content.js` |
-| `package.json`, `package-lock.json` | `policy.js`, `adapters.js`, `panel.js` |
-| | `popup.html`, `popup.js`, `test/` |
-
-The two are wired together by the **DLP server** field in the toolbar popup,
-which points the extension at wherever `server/server.js` is listening. It is
-stored per-browser, so one build serves every environment. `Test connection`
-probes `/health` without saving. The server checks upload names only, so it
-always reports that it has no virus scanner.
-
-`DEFAULT_API_BASE_URL` in `extension/background.js` is only the value a fresh
+`DEFAULT_API_BASE_URL` in `ai-dlp-capture/background.js` is only the value a fresh
 install uses until someone changes it. A malformed stored value falls back to
 it rather than making every scan throw.
 
@@ -114,13 +97,15 @@ asserts that, because narrowing it would break the popup's server field.
 
 ```bash
 # 1. the API
-cd server && npm install && npm start        # listens on :3000 by default
+cd ai-dlp-server && npm install && npm start  # listens on :3000 by default
 
 # 2. the extension
-#    chrome://extensions → Developer mode → Load unpacked → select extension/
+#    chrome://extensions → Developer mode → Load unpacked → select ai-dlp-capture/
 
-# 3. the tests (optional)
-cd extension && npm install && npm test && npm run test:ui
+# 3. the local host (Windows): see aidlp-sanitizer/README.md to build and register it
+
+# 4. the tests (optional)
+cd ai-dlp-capture && npm install && npm test && npm run test:ui
 ```
 
 Environment variables the server reads:
@@ -210,6 +195,23 @@ its detectors live in `aidlp-sanitizer/patterns.json` beside the exe. See
 `aidlp-sanitizer/README.md`. The server has no detectors of its own: it only
 stores policies and the audit log.
 
+- **Pattern detectors** cover cards (Luhn-checked, also when a CVV or expiry
+  follows the number), Indian IDs (PAN, Aadhaar, GSTIN, …), bank details,
+  contact details, device and network identifiers, and secrets: API keys and
+  bearer tokens (`ApiKey`), `JWT`, PEM private key blocks (`PrivateKey`) and
+  passwords in `password=…` pairs or connection strings (`Password`). The
+  shipped `pol-secrets-keys` policy blocks all four, and only the secret is
+  removed, so `password=` stays in the prompt. Context keywords match whole
+  words only.
+- **The local AI check** finds names, addresses, dates of birth and other
+  context-dependent data. The shipped engine is `tiered`: on-device GLiNER plus
+  a MiniLM context score, with no Ollama needed. The Windows installer ships
+  both models. `llm` (a local Ollama model) is an alternative engine.
+
+The AI check fails closed: when it reports `timeout` or `down` (for example a
+missing model) and an active AI policy would block, redact or replace, the
+prompt is held and the console shows `AI check unavailable`.
+
 ## redact vs replace
 
 `redact` deletes the value. `replace` swaps it for a stable stand-in so the
@@ -289,13 +291,14 @@ from a policy's detail view in the console (`PATCH /api/policies/:id` with
 ## Building a shareable dist
 
 ```bash
-cd extension
+cd ai-dlp-capture
 npm install
-npm run build          # runs both test suites, then minifies into extension/dist/
-npm run package        # the same, then zips it
+npm test && npm run test:ui   # the build does not run the tests, so run them first
+npm run build                 # minifies into ai-dlp-capture/dist/
+npm run package               # the same, then zips it
 ```
 
-`extension/dist/` contains exactly the files `manifest.json` references and
+`dist/` contains exactly the files `manifest.json` references and
 nothing else — load it unpacked, or ship the zip.
 
 The four content scripts stay as four separate files rather than one bundle.
@@ -303,8 +306,7 @@ They are plain IIFEs that talk through globals and the manifest loads them in a
 fixed order (`policy` → `adapters` → `panel` → `content`); `content.js` refuses
 to run if `policy.js` has not loaded. Merging them would collapse that order.
 
-`npm run build` runs all three suites **before** minifying, and that ordering
-matters. `capture-test.js` asserts against source patterns and `api-base-test.js`
+Run the suites **before** building, against the source. `capture-test.js` asserts against source patterns and `api-base-test.js`
 reaches module-private functions by name, so neither can validate a minified
 bundle. `panel-ui-test.js` is behavioural and does pass against the built output
 — worth running that way after a Terser upgrade.
@@ -319,24 +321,19 @@ excludes them anyway.
 > nothing more. `API_BASE_URL` and any admin token stay plainly readable in the
 > output — anything that must stay secret belongs on the server.
 
-`server/webpack.server.config.js` exists for the one case where you want to
-hand the API over as a single file, but you probably shouldn't: server code
-never leaves your host, so there is nothing to shrink, and you lose readable
-stack traces. `express` and `multer` stay external either way.
-
 ## What a disabled policy actually does
 
 Detection always runs; the **policy decides what happens to what it finds**.
 Turning a policy off in the console stops it acting — it does not stop it
 looking, and the hit is still recorded.
 
-| Policy state | Text | Files |
-| --- | --- | --- |
-| active, `block` / `redact` | value removed, returned in `removedValues` | upload rejected 400 |
-| active, `replace` | value swapped for `[LABEL_hash]`, returned in `replacements` | — |
-| active, `warn` | flagged in `warnings`, **left in the text** | — |
-| active, `allow` | reported in `allowedByPolicy`, left alone | upload accepted |
-| `inactive` | reported in `allowedByPolicy`, left alone | upload accepted |
+| Policy state | Prompt text |
+| --- | --- |
+| active, `block` / `redact` | value removed, returned in `removedValues` |
+| active, `replace` | value swapped for `[LABEL_hash]`, returned in `replacements` |
+| active, `warn` | flagged in `warnings`, **left in the text** |
+| active, `allow` | reported in `allowedByPolicy`, left alone |
+| `inactive` | reported in `allowedByPolicy`, left alone |
 
 The native host reports all three buckets separately, so an audit can tell
 *nothing matched* apart from *something matched and a disabled policy let it
@@ -351,14 +348,14 @@ blocked type is accepted.
 
 ## File uploads to the server
 
-The server does not scan file contents. `/api/file` checks the original file
+The server does not scan file contents (the earlier ClamAV path was removed). `/api/file` checks the original file
 name against a blocklist of binaries, installers and Windows script hosts
 (case-insensitively) and rejects a match while `pol-malware` blocks. Source
 files (`.js`, `.py`, `.sh`, `.sql`) are allowed through on purpose. Override
 the set with `AIDLP_BLOCKED_EXT`. The bytes are never written to disk.
 
 Every other upload is answered with `scanned: false`, and the extension treats
-that as an **unscannable file**, so the `onUnscannable` policy decides. For
+that as an **unscannable file**, so the `files.onUnscannable` setting decides. For
 content scanning, set the extension's file engine to the local host, which
 returns a cleaned copy and never sends the file off the machine.
 
@@ -520,7 +517,8 @@ enough:
    constructed.
 3. **A synthetic paste** of the cleaned text over a select-all. An editor that
    ignores every other programmatic edit still has to implement paste properly,
-   so this is the channel that reaches M365 Copilot's Fluent editor
+   so this is the channel that reaches M365 Copilot's Fluent editor (Copilot
+   is no longer a built-in site; see Supported tools)
    (`<span id="m365-chat-editor-target-element">`, model-backed — it re-renders
    over `execCommand` and `textContent` writes synchronously).
 4. The prototype's **native value setter** — React swallows a plain
@@ -541,17 +539,28 @@ well below what's on screen means a wrapper was matched instead of the editor.
 | --- | --- | --- |
 | `INPUT_DEBOUNCE_MS` | 1000 | Idle time before the rolling scan |
 | `SUBMIT_GATE_TIMEOUT_MS` | 10000 | How long a prompt may be held |
-| `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Longer: read + upload + virus scan |
-| `ALLOW_SEND_ON_SCAN_FAILURE` | `true` | Scanner down → send anyway. `false` = fail closed |
-| `ALLOW_UPLOAD_ON_SCAN_FAILURE` | `true` | Same for files |
+| `PASTE_GATE_TIMEOUT_MS` | 15000 | How long a large paste may be held |
+| `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Idle budget for a file: read + upload + check |
+| `UPLOAD_GATE_TIMEOUT_NATIVE_MS` | 120000 | The same for the local engine, which rewrites the file |
+| `MAX_FILE_BYTES` | 1000 MB | What the extension sends on the server path (the server itself accepts 20 MB) |
 | `VERDICT_TTL_MS` | 30000 | How long a typing verdict is reused |
 | `SHOW_STATUS_UI` | `true` | The spinner / blocked pill |
 | `DEBUG` | `false` | Counter badge **and prompt text in the console** — keep off |
 
-**The two fail-open defaults are the weak point.** If the stub is unreachable,
-prompts and files go through unscanned after the timeout. That's deliberate for a
-POC — a broken scanner shouldn't make ChatGPT unusable — but a real deployment
-almost certainly wants `false`.
+**When a scan cannot finish.** There are no fail-open constants any more; the
+policy decides.
+
+- **Prompts fail closed.** A prompt whose scan fails or times out (host not
+  registered, host error, `SUBMIT_GATE_TIMEOUT_MS` reached) follows the
+  `failOpen` policy setting, which is `false` by default, so the prompt is held
+  and not sent. A held paste follows the same setting. A prompt is also held
+  when the AI check is unavailable (see Detectors).
+- **Uploads follow `files.onUnscannable`**, which is still `allow` by default.
+  A file that could not be scanned (server path, refused format, host missing,
+  timeout, too large) is uploaded unscanned and marked `Uploaded without a scan
+  (…)`. Set it to `block` for strict enforcement.
+- **Images are the exception:** an image that cannot be fully scanned is always
+  blocked (see `ai-dlp-capture/README.md`, Protected image uploads).
 
 ## Test checklist (per tool)
 
@@ -561,7 +570,12 @@ almost certainly wants `false`.
 - Attach a clean file → brief pause, then it appears.
 - Attach an `.exe` → it never appears; console logs `UPLOAD BLOCKED`.
 - Drag & drop a flagged file → nothing attaches **and the drop overlay closes**.
-- Stop the server, press Enter → held ~10s, then sent (fail-open).
+- Type `password=S3cr3tPass` → **not sent**; the API keys, tokens & private keys
+  policy blocks it.
+- Stop the server, type `my PAN is ABCPD1234E` → the PAN is **still** removed
+  (prompts are scanned locally; the server is only needed for policies and history).
+- Unregister the host (or rename the exe), press Enter → the scan fails and the
+  prompt is **held**, not sent; DevTools shows **no** request carrying the prompt.
 - Shift+Enter → newline, never gated.
 
 ## Known limitations
@@ -572,8 +586,9 @@ almost certainly wants `false`.
 - **`input[type=file]` only.** The File System Access API produces no `change`
   event and can't be patched from an isolated world; cloud pickers
   (Drive/OneDrive) never put the bytes in the browser at all.
-- **Files > 10 MB** are not scanned (messaging size limit) and follow
-  `ALLOW_UPLOAD_ON_SCAN_FAILURE`.
+- **Files over the size limit** are not scanned: 20 MB on the server path, the
+  host's `maxSizeMb` (500 MB by default) on the local engine. They follow
+  `files.onUnscannable`.
 - **Closed shadow roots** can't be searched. Events still cross them, so gating
   works, but the probe may not find the composer.
 - **A blocked prompt needs a second Enter**, deliberately, so the user sees what

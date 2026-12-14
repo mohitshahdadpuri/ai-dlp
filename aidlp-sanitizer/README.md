@@ -320,8 +320,8 @@ never waits behind a file job.
     "warnings","allowedByPolicy","matchedPatterns"?,"sanitizedText"}
 ```
 
-- Same answer as the server's `/api/text`, from a port of `redactText()` in
-  `src/text_scan.rs`: policy decides remove / replace / warn / ignore, a
+- The rules come from a port of the server's old `redactText()` (the server's
+  `/api/text` has since been removed), in `src/text_scan.rs`: policy decides remove / replace / warn / ignore, a
   detector no policy governs fails closed and is removed, overlapping hits merge
   and removal beats replacement. `start`/`end` are UTF-16 indices (what
   JavaScript uses).

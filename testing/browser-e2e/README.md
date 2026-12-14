@@ -14,7 +14,10 @@ checks the replacement, LLM status, and source tag end to end.
 - The AI DLP server running from this worktree (the example below uses port
   `3001`).
 - A release build of `AIDLPAssist.exe` from this `main` checkout.
-- ClamAV for the file cases.
+
+No virus scanner is needed. The server-engine file cases (`API-01..05`) only
+use the server's file-name check; the server does not read file contents. Some
+case labels in `run.js` still say "ClamAV"; that wording is out of date.
 
 `setup-native-hosts.ps1` stages two temporary native hosts and registers them
 for the pinned extension ID. The LLM-enabled host is used for `PRM-LLM-01`; the
@@ -43,6 +46,11 @@ node server.js
 
 Run `run.js` with the same `AIDLP_ADMIN_PASS` in its environment: the policy
 toggles (POL-01/02) and admin checks sign in through `/api/admin/login`.
+
+The server only accepts audit events from browsers that send its ingest key
+(`AIDLP_INGEST_TOKEN` on the server, **Audit key** in the extension popup).
+The suite does not set an audit key in its throwaway profile, so the server's
+audit log receives no events during the run and `PRIV-02` checks an empty log.
 
 Then run from the repository root:
 
@@ -85,8 +93,9 @@ if `--ollama` names the other mode, so a result is never reported for a model
 that was not used. To switch, run `cleanup-native-hosts.ps1` and set up again.
 
 The warm-up matters for `real`: a cold `gemma3:4b` takes far longer to load
-than the host's 4 s LLM timeout, and without it the first LLM case would fall
-back to regex and fail for a reason unrelated to the extension. The mock only
+than the host's 4 s LLM timeout. Without it the first LLM case would get a
+`timeout` status, and the extension holds such a prompt as `AI check
+unavailable`, so the case would fail for a reason unrelated to the extension. The mock only
 "finds" its canned values (see `mock_ollama.py`), so it proves the plumbing,
 not the model.
 

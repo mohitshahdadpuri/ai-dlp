@@ -1,5 +1,14 @@
 # How the AI DLP extension works — a plain-language guide
 
+> **This guide describes the first, watch-only version of the extension.** The
+> current extension does block, redact and hold prompts and files: it scans
+> them on the PC through the local host (`aidlp-sanitizer`), never sends prompt
+> text to the server, and holds a prompt when its scan cannot finish. For how
+> it behaves today, read `README.md` in this folder. The sections below are
+> kept as a plain-language introduction to how the page script, the service
+> worker and the site adapters divide the work; statements such as "it does
+> not stop anything" and the 10 MB file limit no longer apply.
+
 This explains **every piece of code** in `adapters.js`, `content.js` and
 `background.js` without assuming you write software.
 
