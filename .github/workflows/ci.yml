@@ -26,17 +26,32 @@ jobs:
       run:
         working-directory: aidlp-sanitizer
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Only GitHub's own actions, each pinned to a full commit SHA, so the
+      # workflow starts under the strictest Actions settings ("GitHub-created
+      # actions only" and "require full-length SHA pins"). The Windows image
+      # already has rustup, so the toolchain step is a plain command.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Cache cargo registry and build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          workspaces: aidlp-sanitizer -> target
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            aidlp-sanitizer/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('aidlp-sanitizer/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -67,11 +82,11 @@ jobs:
       run:
         working-directory: ai-dlp-server
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
           cache: npm
@@ -89,11 +104,11 @@ jobs:
       run:
         working-directory: ai-dlp-capture
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
           cache: npm
