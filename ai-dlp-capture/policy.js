@@ -70,6 +70,11 @@
 
     // Extended enterprise DLP detectors (on-device local LLM: Gemma 3)
     'CredentialsAndSecrets': 'block',
+    // Pattern detectors for secrets (host patterns.json).
+    'ApiKey': 'block',
+    'JWT': 'block',
+    'PrivateKey': 'block',
+    'Password': 'block',
     'SourceCode': 'block',
     'InternalInfrastructure': 'replace',
     'FinancialData': 'block',
@@ -110,6 +115,7 @@
     'DateOfBirth': 'justify', 'BankAccount': 'justify', 'MedicalInfo': 'justify',
     'OtherPII': 'justify',
     'CredentialsAndSecrets': 'never',
+    'ApiKey': 'never', 'JWT': 'never', 'PrivateKey': 'never', 'Password': 'never',
     'SourceCode': 'justify',
     'InternalInfrastructure': 'justify',
     'FinancialData': 'justify',

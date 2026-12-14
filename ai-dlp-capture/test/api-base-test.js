@@ -23,14 +23,16 @@ const ok = (n, c, x) => { if (c) { pass++; console.log(`  ok   ${n}`); } else { 
 // Two stand-in servers, so a request proves which base was used.
 function server(label) {
   const hits = [];
+  const posts = [];
   const s = http.createServer((req, res) => {
     hits.push(req.url);
+    if (req.method === 'POST') posts.push({ url: req.url, headers: req.headers });
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/health') return res.end(JSON.stringify({ status: 'OK', scanner: { available: false } }));
     if (req.url.startsWith('/api/policies')) return res.end(JSON.stringify({ success: true, version: 1, policies: [], generatedAt: 'now' }));
     res.end(JSON.stringify({ success: true, label }));
   });
-  return { s, hits, label };
+  return { s, hits, posts, label };
 }
 
 function loadWorker(store) {
@@ -62,7 +64,7 @@ function loadWorker(store) {
   vm.createContext(ctx);
   const src = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   // Expose the internals under test; they are module-private by design.
-  vm.runInContext(src + '\n;globalThis.__apiBase = apiBase; globalThis.__norm = normaliseApiBase; globalThis.__test = testApiBase; globalThis.__default = DEFAULT_API_BASE_URL;', ctx);
+  vm.runInContext(src + '\n;globalThis.__apiBase = apiBase; globalThis.__norm = normaliseApiBase; globalThis.__test = testApiBase; globalThis.__default = DEFAULT_API_BASE_URL; globalThis.__postHistory = postHistory;', ctx);
   return { ctx, fire: (changes) => listeners.forEach(fn => fn(changes, 'local')) };
 }
 
@@ -128,6 +130,26 @@ function loadWorker(store) {
 
     r = await ctx.__test('nonsense');
     ok('rejects a malformed candidate', r.ok === false && /valid/i.test(r.error), JSON.stringify(r));
+  }
+
+  console.log('\nhistory posts carry the audit key');
+  {
+    const { ctx } = loadWorker({ aidlp_api_base: 'http://127.0.0.1:3861', aidlp_ingest_token: '  key-0123456789abcdef  ' });
+    A.posts.length = 0;
+    await ctx.__postHistory({ type: 'scan', items: [] });
+    const p = A.posts[0];
+    ok('posts to /api/history', p && p.url === '/api/history', JSON.stringify(A.posts));
+    ok('sends the trimmed audit key', p && p.headers['x-aidlp-ingest-token'] === 'key-0123456789abcdef',
+       p && p.headers['x-aidlp-ingest-token']);
+    ok('sends no admin token when not signed in', p && !('x-aidlp-admin-token' in p.headers));
+  }
+  {
+    const { ctx } = loadWorker({ aidlp_api_base: 'http://127.0.0.1:3861', aidlp_admin_token: 'admin-session' });
+    A.posts.length = 0;
+    await ctx.__postHistory({ type: 'scan', items: [] });
+    const p = A.posts[0];
+    ok('a signed-in admin posts with the admin token', p && p.headers['x-aidlp-admin-token'] === 'admin-session');
+    ok('no audit key header when none is set', p && !('x-aidlp-ingest-token' in p.headers));
   }
 
   A.s.close(); B.s.close();

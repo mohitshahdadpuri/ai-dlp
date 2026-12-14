@@ -149,7 +149,8 @@ if ($IncludeOcrModels) {
 # The cached MiniLM snapshot (Tier 2 context model) that the default build also
 # bundles: refs\main plus snapshots\<revision>, the layout the host reads from
 # .fastembed_cache beside the exe. FASTEMBED_CACHE_DIR wins over the crate's
-# own .fastembed_cache (where 'cargo test' leaves it).
+# own .fastembed_cache (fill it with huggingface_hub snapshot_download; cargo
+# test does not create it, see README).
 function Find-MiniLmCache([string]$CrateDir) {
     $name = 'models--Qdrant--all-MiniLM-L6-v2-onnx'
     $files = 'model.onnx', 'tokenizer.json', 'config.json', 'special_tokens_map.json', 'tokenizer_config.json'
@@ -172,7 +173,7 @@ function Find-MiniLmCache([string]$CrateDir) {
     }
     return $null
 }
-$miniLmMissing = 'MiniLM (Tier 2) cache not found. Run the host or cargo test once with network access to fill aidlp-sanitizer\.fastembed_cache, or set FASTEMBED_CACHE_DIR, or pass -WithoutNerModels for a build without models.'
+$miniLmMissing = 'MiniLM (Tier 2) cache not found. cargo test does not create it. Fill aidlp-sanitizer\.fastembed_cache once with network access: python -c "from huggingface_hub import snapshot_download; snapshot_download(''Qdrant/all-MiniLM-L6-v2-onnx'', cache_dir=r''.fastembed_cache'')" (run it in aidlp-sanitizer, after pip install huggingface_hub), or set FASTEMBED_CACHE_DIR to a filled cache, or pass -WithoutNerModels for a build without models.'
 
 $nerPayload = @()
 $miniLm = $null
