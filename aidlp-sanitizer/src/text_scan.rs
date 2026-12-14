@@ -60,6 +60,40 @@ pub struct Detector {
     context: Option<KeywordContext>,
 }
 
+impl Detector {
+    /// The match if it passes the validator. A card number written with a
+    /// CVV or expiry after it ("4111 1111 1111 1111 123") matches as one span
+    /// that fails Luhn; then the longest shorter span that ends at a group
+    /// boundary, still matches the pattern and passes is used instead.
+    fn validated<'t>(&self, text: &'t str, m: Match<'t>) -> Option<Match<'t>> {
+        if m.is_empty() {
+            return None;
+        }
+        let Some(validator) = self.validator else {
+            return Some(m);
+        };
+        if validator.accepts(m.as_str()) {
+            return Some(m);
+        }
+        if !validator.retries_shorter_span() {
+            return None;
+        }
+        let value = m.as_str();
+        let cuts = value.char_indices().filter(|&(at, c)| {
+            !c.is_ascii_alphanumeric()
+                && value[..at].ends_with(|p: char| p.is_ascii_alphanumeric())
+        });
+        cuts.rev().map(|(at, _)| m.start() + at).find_map(|cut| {
+            // `find_at` on the prefix keeps offsets into `text` and sees the
+            // text before the match, so `\b` behaves as in the full scan.
+            let shorter = self.re.find_at(&text[..cut], m.start())?;
+            (shorter.start() == m.start() && shorter.end() == cut
+                && validator.accepts(shorter.as_str()))
+                .then_some(shorter)
+        })
+    }
+}
+
 struct KeywordContext {
     keywords: Option<RegexSet>,
     window: usize,
@@ -76,7 +110,17 @@ impl KeywordContext {
             .filter_map(Value::as_str)
             .map(str::trim)
             .filter(|keyword| !keyword.is_empty())
-            .map(regex::escape);
+            .map(|keyword| {
+                // Whole words only: "uid" is evidence, "fluid" is not. An end
+                // that is not a word character ("a+b") needs no boundary.
+                let edge = |c: Option<char>| if c.is_some_and(is_word_char) { r"\b" } else { "" };
+                format!(
+                    "{}{}{}",
+                    edge(keyword.chars().next()),
+                    regex::escape(keyword),
+                    edge(keyword.chars().next_back()),
+                )
+            });
         let keywords = RegexSetBuilder::new(keywords).case_insensitive(true).build()
             .map_err(|err| hlog!(crate::LOG_WARN, "pattern {name}: unusable context keywords: {err}"))
             .ok();
@@ -94,12 +138,29 @@ impl KeywordContext {
         };
         let before = &text[..matched.start()];
         let after = &text[matched.end()..];
-        let start = before.char_indices().rev().take(self.window).last()
+        let mut start = before.char_indices().rev().take(self.window).last()
             .map_or(before.len(), |(offset, _)| offset);
-        let end = after.char_indices().nth(self.window)
+        let mut end = after.char_indices().nth(self.window)
             .map_or(after.len(), |(offset, _)| offset);
+        // A window edge that cuts a word drops the cut word, so its tail
+        // ("uid" of "fluid") cannot pass for a keyword at the edge.
+        if before[..start].chars().next_back().is_some_and(is_word_char) {
+            start = before[start..].find(|c: char| !is_word_char(c)).map_or(before.len(), |i| start + i);
+        }
+        if after[end..].chars().next().is_some_and(is_word_char) {
+            end = after[..end].char_indices().rev().find(|&(_, c)| !is_word_char(c))
+                .map_or(0, |(at, c)| at + c.len_utf8());
+        }
         keywords.is_match(&before[start..]) || keywords.is_match(&after[..end])
     }
+}
+
+/// A character `\w` matches, so window edges agree with the keywords' `\b`.
+fn is_word_char(c: char) -> bool {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let word = WORD.get_or_init(|| Regex::new(r"^\w$").expect("valid word regex"));
+    let mut buf = [0; 4];
+    word.is_match(c.encode_utf8(&mut buf))
 }
 
 pub struct TextDetectors {
@@ -680,9 +741,9 @@ pub fn scan_with_llm(
     for idx in detectors.set.matches(text).into_iter() {
         let det = &detectors.detectors[idx];
         for m in det.re.find_iter(text) {
-            if m.is_empty() || det.validator.is_some_and(|validator| !validator.accepts(m.as_str())) {
+            let Some(m) = det.validated(text, m) else {
                 continue;
-            }
+            };
             if let Some(context) = &det.context {
                 if context.has_evidence(text, m) {
                     hlog!(crate::LOG_DEBUG, "pattern {}: nearby keyword matched", det.name);
@@ -1159,6 +1220,38 @@ mod tests {
         }
     }
 
+    const CARD_DETECTORS: [&str; 10] = ["CreditCard", "Visa", "Mastercard", "Amex", "Discover",
+        "JCB", "Maestro", "UnionPay", "InstaPayment", "IMEI"];
+
+    #[test]
+    fn a_card_with_a_cvv_or_expiry_after_it_is_still_found() {
+        for (text, card) in [
+            ("Diners 3056 9309 0259 04 123", "3056 9309 0259 04"),
+            ("RuPay 6522 0000 0000 0006 321", "6522 0000 0000 0006"),
+            ("card 4111 1111 1111 1111 12/27", "4111 1111 1111 1111"),
+            ("card 4111-1111-1111-1111-123", "4111-1111-1111-1111"),
+        ] {
+            let outcome = scan_shipped(text);
+            let matches = outcome.json["matches"].as_array().unwrap();
+            assert!(!matches.is_empty(), "{text}: {}", outcome.json);
+            for found in matches {
+                assert_eq!(found["value"], card, "{text}: {}", outcome.json);
+                assert!(CARD_DETECTORS.contains(&found["pattern"].as_str().unwrap()), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shorter_span_must_still_pass_the_checksum() {
+        for text in ["Diners 3056 9309 0259 05 123", "card 4111 1111 1111 1112 12/27"] {
+            let outcome = scan_shipped(text);
+            assert!(
+                !patterns_of(&outcome).iter().any(|name| CARD_DETECTORS.contains(&name.as_str())),
+                "{text}: {}", outcome.json,
+            );
+        }
+    }
+
     #[test]
     fn wider_model_span_preserves_validated_regex_finding() {
         let detectors = TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap();
@@ -1210,6 +1303,30 @@ mod tests {
         }
         for text in ["É🙂🙂🙂🙂 1234", "1234 🙂🙂🙂🙂É", "आधार🙂 1234", "aaab 1234"] {
             assert!(patterns_of(&scan(text, &detectors, &policies, "s")).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn context_keywords_match_whole_words_only() {
+        let detectors = TextDetectors::from_json_str(
+            r#"[{"label":"ID","pattern":"1234",
+                 "context":{"keywords":["uid","pin code"],"window":4,"require":true}}]"#,
+        ).unwrap();
+        let policies = PolicyIndex::from_json(None);
+        // The window edge cuts "xuid" and "uidx": the cut word is dropped.
+        for text in ["UID 1234", "x uid 1234", "uid:1234", "1234 uid x", "1234 uid."] {
+            assert_eq!(patterns_of(&scan(text, &detectors, &policies, "s")), ["ID"], "{text}");
+        }
+        for text in ["fluid 1234", "xuid 1234", "1234 uidx", "1234 fluids", "uids 1234"] {
+            assert!(patterns_of(&scan(text, &detectors, &policies, "s")).is_empty(), "{text}");
+        }
+
+        let detectors = TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap();
+        let aadhaar = detectors.detectors.iter().find(|detector| detector.name == "Aadhar").unwrap();
+        let context = aadhaar.context.as_ref().unwrap();
+        for (text, evidence) in [("Fluid 2345 6789 0124", false), ("UIDAI 2345 6789 0124", true),
+                                 ("UID: 2345 6789 0124", true)] {
+            assert_eq!(context.has_evidence(text, aadhaar.re.find(text).unwrap()), evidence, "{text}");
         }
     }
 

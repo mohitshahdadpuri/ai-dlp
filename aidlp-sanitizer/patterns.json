@@ -65,7 +65,7 @@
   {
     "label": "National Identification Number",
     "detector": "Aadhar",
-    "context": {"keywords": ["aadhaar", "aadhar", "uid", "आधार"], "window": 40, "require": false},
+    "context": {"keywords": ["aadhaar", "aadhar", "uid", "uidai", "आधार"], "window": 40, "require": false},
     "validate": "verhoeff",
     "placeholder": "AADHAAR",
     "pattern": "\\b(?:[2-9]\\d{11}|[2-9]\\d{3}\\s\\d{4}\\s\\d{4}|[2-9]\\d{3}-\\d{4}-\\d{4}|[2-9]\\d{3}/\\d{4}/\\d{4}|[2-9]\\d{3}\\.\\d{4}\\.\\d{4})\\b"
