@@ -1,0 +1,106 @@
+name: CI
+
+# Runs every test suite the repo already has, on every pull request and on
+# pushes to main. The Rust native host is the part that ships to Windows PCs,
+# so it is built and tested on a Windows runner; the JavaScript suites
+# (server and extension) are plain Node and run on Linux.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-host:
+    name: Native host (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: aidlp-sanitizer
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: aidlp-sanitizer -> target
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Pre-create ort-sys DLL copy folders
+        # ort-sys copies its DLLs three folders above its OUT_DIR. With cargo's
+        # newer build-dir layout that is target/debug/build, and the copy fails
+        # on a fresh checkout unless these folders exist (same as build-msi.ps1).
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path target/debug/build/deps, target/debug/build/examples | Out-Null
+
+      - name: Build
+        run: cargo build --locked --all-targets
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Check for a single ONNX Runtime
+        # Cargo fails this package specification if multiple ort versions resolve.
+        run: cargo tree --locked -i ort
+
+      - name: Validate eval inputs
+        run: python tools/check_eval_inputs.py
+
+  server:
+    name: Policy server (Node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-dlp-server
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ai-dlp-server/package-lock.json
+
+      # --ignore-scripts skips Playwright's browser download; the unit suite
+      # does not need it (test:e2e does, and is not run here).
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  extension:
+    name: Extension (Node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-dlp-capture
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ai-dlp-capture/package-lock.json
+
+      - run: npm ci
+      - name: Unit suites
+        run: npm test
+      - name: Panel UI suite
+        run: npm run test:ui
