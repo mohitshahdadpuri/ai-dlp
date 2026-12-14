@@ -472,12 +472,22 @@ Set `detector.ner.modelDir` for a different path, or set
 executable's directory. The host uses model-specific defaults for mDeBERTa
 v3 base exports and a uniform threshold of 0.5 for the v2.1 profile. Set
 `detector.ner.threshold` explicitly to use a uniform override with either
-profile. `detector.ner.maxChars` defaults to 4000 per chunk. An unavailable
-model is logged and the host continues with deterministic detection.
+profile. `detector.ner.maxChars` defaults to 4000 per chunk.
+
+The host fails closed when NER cannot answer. A missing or broken model
+reports `down`, not `disabled`. A prompt that NER does not finish within
+`detector.ner.timeoutMs` (default 5000) reports `timeout`. A prompt longer than
+`detector.ner.maxInputChars` characters (default 20000) is not run through NER
+and also reports `timeout`. The extension blocks a prompt with either status
+whenever an active AI policy would have acted on it. The host loads the models
+on a background thread when it starts, so only prompts sent in the first few
+seconds wait for the load.
 
 For Windows packages, provide the same files in the crate's `models/gliner`
-directory and pass `-IncludeNerModels` to `install/build-msi.ps1`,
-`install/build-portable.ps1`, or `install/build-installer.ps1`.
+directory. `install/build-msi.ps1`, `install/build-portable.ps1` and
+`install/build-installer.ps1` ship them by default and stop with an error when
+they are missing. Pass `-WithoutNerModels` for a regex-only package, and set
+`detector.engine` to `regex` in its `aidlp-host.json`.
 
 ### Tiered contextual detection
 
@@ -487,7 +497,7 @@ To enable Tier 2, use the following `detector` block in `aidlp-host.json`.
 {
   "detector": {
     "engine": "tiered",
-    "ner": { "modelDir": "models/gliner", "maxChars": 4000 },
+    "ner": { "modelDir": "models/gliner", "maxChars": 4000, "timeoutMs": 5000, "maxInputChars": 20000 },
     "context": { "enabled": true, "threshold": 0.40, "action": "warn", "escalateToLlm": false }
   }
 }

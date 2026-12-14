@@ -51,10 +51,16 @@
   // that has genuinely stopped talking.
   const UPLOAD_GATE_TIMEOUT_NATIVE_MS = 120 * 1000;
 
-  // Scanner unreachable: let it through (true) or refuse (false)?
-  // POC default is fail-open so a broken stub cannot wedge the tool.
-  const ALLOW_SEND_ON_SCAN_FAILURE = true;
-  const ALLOW_UPLOAD_ON_SCAN_FAILURE = true;
+  // Scanner unreachable, or too slow: let it through or refuse? That is the
+  // console's call (policy failOpen for prompts, files.onUnscannable for
+  // uploads), not a constant here. A constant `true` here used to send the
+  // prompt on every timeout whatever the policy said.
+  function allowSendOnScanFailure() {
+    try { return POLICY.get().failOpen === true; } catch (_) { return false; }
+  }
+  function allowUploadOnScanFailure() {
+    try { return POLICY.get().files.onUnscannable === 'allow'; } catch (_) { return false; }
+  }
 
   const VERDICT_TTL_MS = 30 * 1000;         // reuse a typing verdict for this long
   // What the DLP SERVER will look at. The local engine advertises its own cap
@@ -602,7 +608,7 @@
           return;
         }
 
-        if (ruling.unscanned && !ALLOW_SEND_ON_SCAN_FAILURE) {
+        if (ruling.unscanned && !allowSendOnScanFailure()) {
           shown = ['Paste not added — it could not be scanned', 'blocked'];
           return;
         }
@@ -623,8 +629,12 @@
         // Never leave the user's paste in limbo: fall back to the failure
         // policy, the same one a failed submit scan follows.
         log(`  ↳ paste hold failed: ${err && err.message}`);
-        if (ALLOW_SEND_ON_SCAN_FAILURE) insertPastedText(el, text);
-        shown = ['Pasted without a completed scan', 'blocked'];
+        if (allowSendOnScanFailure()) {
+          insertPastedText(el, text);
+          shown = ['Pasted without a completed scan', 'blocked'];
+        } else {
+          shown = ['Paste not added — it could not be scanned', 'blocked'];
+        }
       } finally {
         if (shown) statusDone(shown[0], shown[1]);
         else statusDone(null);
@@ -865,7 +875,7 @@
 
     if (drained.timedOut) {
       log(`  ↳ scans unfinished after ${SUBMIT_GATE_TIMEOUT_MS}ms`);
-      return finishGate(el, via, ALLOW_SEND_ON_SCAN_FAILURE, 'scan-timeout');
+      return finishGate(el, via, allowSendOnScanFailure(), 'scan-timeout');
     }
 
     const verdicts = drained.value || [];
@@ -1511,7 +1521,7 @@
 
     if (settled.timedOut) {
       log(`  ↳ file scan(s) went silent for ${budget}ms`);
-      return releaseFiles(files, replay, !hasImages && ALLOW_UPLOAD_ON_SCAN_FAILURE, 'scan-timeout');
+      return releaseFiles(files, replay, !hasImages && allowUploadOnScanFailure(), 'scan-timeout');
     }
 
     const verdicts = settled.value || [];

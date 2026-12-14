@@ -4145,7 +4145,11 @@ fn entity_detector() -> &'static dyn detector::EntityDetector {
         let config = detector_config();
         detector::build_detector(
             config.engine,
-            || Box::new(ner::NerDetector::new(config.ner.clone())),
+            || Box::new(detector::BoundedDetector::new(
+                Arc::new(ner::NerDetector::new(config.ner.clone())),
+                config.ner.timeout_ms,
+                config.ner.max_input_chars,
+            )),
             || context::ContextDetector::new(config.context.clone(), Box::new(context::LocalMiniLm)),
             configured_llm,
         )
@@ -4187,7 +4191,7 @@ static MISSING_MODELS: OnceLock<Vec<&'static str>> = OnceLock::new();
 /// "gliner" (Tier 1 NER, tiered and ner) and "minilm" (Tier 2 context,
 /// tiered with detector.context.enabled). Checked once per host process with
 /// cheap file checks, and logged as a warning, because a missing model
-/// otherwise only shows up as a quiet `disabled` status on every prompt.
+/// otherwise only shows up as a `down` status on every prompt.
 fn missing_models() -> &'static [&'static str] {
     MISSING_MODELS.get_or_init(|| {
         let config = detector_config();
@@ -4199,7 +4203,7 @@ fn missing_models() -> &'static [&'static str] {
             if !files.is_empty() {
                 hlog!(
                     LOG_WARN,
-                    "{} engine started WITHOUT the GLiNER model: missing {} in {} — Tier 1 NER is off and prompts get regex/checksum/keyword checks only. Place model_uint8.onnx, tokenizer.json and gliner_config.json there (or build with -IncludeNerModels).",
+                    "{} engine started WITHOUT the GLiNER model: missing {} in {} — Tier 1 NER reports down, so prompts an AI policy enforces are blocked until it is present. Place model_uint8.onnx, tokenizer.json and gliner_config.json there (the default installer build ships them).",
                     engine.as_str(), files.join(", "), dir.display()
                 );
                 missing.push("gliner");
@@ -4209,7 +4213,7 @@ fn missing_models() -> &'static [&'static str] {
             if let Err(e) = context::local_minilm_snapshot() {
                 hlog!(
                     LOG_WARN,
-                    "tiered engine started WITHOUT the MiniLM model — Tier 2 context scoring is off: {:#}. Place .fastembed_cache\\models--Qdrant--all-MiniLM-L6-v2-onnx beside the exe (or build with -IncludeNerModels).",
+                    "tiered engine started WITHOUT the MiniLM model — Tier 2 context scoring reports down, so prompts an AI policy enforces are blocked: {:#}. Place .fastembed_cache\\models--Qdrant--all-MiniLM-L6-v2-onnx beside the exe (the default installer build ships it).",
                     e
                 );
                 missing.push("minilm");
@@ -4319,6 +4323,19 @@ fn run_native_host() -> Result<()> {
     hlog!(LOG_INFO, "detector engine {}", detector_config().engine.as_str());
     // Warn now, not on the first prompt, when the engine's models are absent.
     missing_models();
+    // Load the local models now, off the message loop, so the first prompt
+    // does not wait for a cold model load. A prompt that arrives before it
+    // finishes still gets a timeout, not an unscanned pass.
+    if let Err(e) = std::thread::Builder::new()
+        .name("aidlp-warm".into())
+        .spawn(|| {
+            let started = std::time::Instant::now();
+            entity_detector().warm();
+            hlog!(LOG_INFO, "detector models warmed in {}ms", started.elapsed().as_millis());
+        })
+    {
+        hlog!(LOG_WARN, "could not start the model warm-up thread: {}", e);
+    }
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

@@ -526,7 +526,17 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
     check('gate: held immediately', env.state.prevented === 1);
     check('gate: not sent before the deadline', env.state.sendClicks === 0);
     await wait(400);
-    check('gate: released after timeout (fail-open)', env.state.sendClicks === 1, `clicks=${env.state.sendClicks}`);
+    check('gate: held after timeout (failOpen defaults to false)', env.state.sendClicks === 0, `clicks=${env.state.sendClicks}`);
+  }
+
+  {
+    // An admin who chose failOpen still gets the old behaviour.
+    const env = makeEnv({ initialText: 'server is down', respondDelay: Infinity, compressTime: true,
+      policy: { failOpen: true } });
+    await wait(30);
+    env.fire('keydown', { key: 'Enter' });
+    await wait(400);
+    check('gate: released after timeout when failOpen is on', env.state.sendClicks === 1, `clicks=${env.state.sendClicks}`);
   }
 
   {
@@ -1767,6 +1777,24 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       `guarded=${guarded} unguarded=${unguarded}`);
   }
 
+  // ===== a failed or slow scan follows the policy, not a constant =======
+  {
+    // These constants were `true`, so every submit or paste whose scan timed
+    // out went out unscanned whatever failOpen said.
+    const content = CONTENT_SRC;
+    check('fail closed: no hard-coded ALLOW_*_ON_SCAN_FAILURE constant',
+      !/const ALLOW_(SEND|UPLOAD)_ON_SCAN_FAILURE/.test(content));
+    check('fail closed: a timed-out submit asks the policy',
+      /finishGate\(el, via, allowSendOnScanFailure\(\), 'scan-timeout'\)/.test(content));
+    check('fail closed: send-on-failure reads failOpen and defaults to refusing',
+      /function allowSendOnScanFailure\(\) \{\s*try \{ return POLICY\.get\(\)\.failOpen === true; \} catch \(_\) \{ return false; \}/.test(content));
+    check('fail closed: a timed-out upload follows files.onUnscannable',
+      /allowUploadOnScanFailure\(\), 'scan-timeout'/.test(content) &&
+      /POLICY\.get\(\)\.files\.onUnscannable === 'allow'/.test(content));
+    const policySrc = fs.readFileSync(path.join(ROOT, 'policy.js'), 'utf8');
+    check('fail closed: failOpen defaults to false', /\bfailOpen: false,/.test(policySrc) && !/\bfailOpen: true,/.test(policySrc));
+  }
+
   // ===== server enforces the policy set =================================
   {
     // The extension mirrors the server's policy set, but the SERVER is what
@@ -2369,13 +2397,21 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       check('long paste + Enter: what went out has no email', !env.getText().includes(EMAIL));
     }
 
-    // Scanner never answers: the hold must still end (fail-open policy).
+    // Scanner never answers: the hold must still end. By default the paste
+    // is refused (failOpen false); with failOpen on it goes in unscanned.
     {
       const env = makeEnv({ respondDelay: Infinity, compressTime: true });
       await wait(30);
       env.fire('paste', pasteOf(filler));
       await wait(400);
-      check('long paste: a dead scanner does not swallow the paste (fail-open)', env.getText() === filler);
+      check('long paste: a dead scanner does not let the paste in by default', !env.getText().includes(filler));
+    }
+    {
+      const env = makeEnv({ respondDelay: Infinity, compressTime: true, policy: { failOpen: true } });
+      await wait(30);
+      env.fire('paste', pasteOf(filler));
+      await wait(400);
+      check('long paste: with failOpen on, a dead scanner does not swallow the paste', env.getText() === filler);
     }
 
     // The background echoes a REDACT_TEXT for every dangerous scan; for a held

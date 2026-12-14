@@ -62,6 +62,37 @@ const clean = (status) => [{ ok: true, kind: 'text', danger: false, matches: [],
     ok('no llm field (older host): unchanged', noLlm.send === true);
   }
 
+  console.log('\nmissing local models fail closed');
+  {
+    const w = loadPolicy([AI_POLICY, REGEX_POLICY]);
+    w.AIDLP_POLICY.refreshPolicies();
+    await settle(w);
+    // The host now reports a missing GLiNER/MiniLM model as 'down'; an older
+    // host said 'disabled' and listed the model in missingModels.
+    const old = [{ ok: true, kind: 'text', danger: false, matches: [],
+      llm: { status: 'disabled', model: 'tiered', missingModels: ['gliner'] } }];
+    const r = w.AIDLP_POLICY.evaluate(old);
+    ok('disabled + missingModels (older host): not sent', r.send === false && r.llmUnavailable === true);
+    const none = [{ ok: true, kind: 'text', danger: false, matches: [],
+      llm: { status: 'disabled', model: 'tiered', missingModels: [] } }];
+    ok('disabled with no missing models: sent', w.AIDLP_POLICY.evaluate(none).send === true);
+  }
+
+  console.log('\nfailed scans are held by default');
+  {
+    const w = loadPolicy([REGEX_POLICY]);
+    w.AIDLP_POLICY.refreshPolicies();
+    await settle(w);
+    ok('failOpen defaults to false', w.AIDLP_POLICY.get().failOpen === false);
+    for (const [label, verdicts] of [
+      ['no verdict (scan timed out)', [null]],
+      ['host error', [{ ok: false, kind: 'text', error: 'local host unavailable' }]]
+    ]) {
+      const r = w.AIDLP_POLICY.evaluate(verdicts);
+      ok(`${label}: unscanned and not sent`, r.unscanned === true && r.send === false);
+    }
+  }
+
   console.log('\nno enforcing AI policy -> a dead model costs nothing');
   {
     const w = loadPolicy([{ ...AI_POLICY, action: 'warn' }, REGEX_POLICY]);
