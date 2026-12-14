@@ -27,6 +27,13 @@ impl Validator {
         })
     }
 
+    /// Card checksums: a failed match may be a valid number with a CVV or
+    /// expiry run on, so the caller tries shorter spans. Other IDs have a
+    /// fixed shape, where a shorter span would be a different number.
+    pub(crate) fn retries_shorter_span(self) -> bool {
+        matches!(self, Self::Luhn | Self::Imei)
+    }
+
     pub(crate) fn accepts(self, candidate: &str) -> bool {
         if let Self::Secret = self {
             return secret(candidate);

@@ -136,6 +136,42 @@ fn chunks(mut text: &str, max_chars: usize) -> impl Iterator<Item = &str> {
     })
 }
 
+enum Window<E> {
+    /// The first `count` words fit, with their encoding.
+    Fit(usize, E),
+    /// The first word alone is over the token limit.
+    OversizedWord,
+}
+
+/// How many of `words` (at most `max_len`) fit in `max_tokens`, halving the
+/// count until they do. `encode(count)` encodes the label prompt plus the
+/// first `count` words and returns the token count. Errors only when the label
+/// prompt alone leaves no room, which no input can fix.
+fn fit_window<E>(
+    words: usize,
+    max_len: usize,
+    max_tokens: usize,
+    mut encode: impl FnMut(usize) -> Result<(usize, E)>,
+) -> Result<Window<E>> {
+    let mut count = words.min(max_len).max(1);
+    loop {
+        let (tokens, encoding) = encode(count)?;
+        if tokens <= max_tokens {
+            return Ok(Window::Fit(count, encoding));
+        }
+        if count > 1 {
+            count /= 2;
+            continue;
+        }
+        let (prompt_tokens, _) = encode(0)?;
+        ensure!(
+            prompt_tokens < max_tokens,
+            "GLiNER label prompt exceeds the model token limit"
+        );
+        return Ok(Window::OversizedWord);
+    }
+}
+
 fn word_mask(encoding: &Encoding, prompt_words: usize) -> Vec<i64> {
     let mut previous = None;
     encoding
@@ -513,22 +549,25 @@ impl Model {
         let mut entities = Vec::new();
         let mut remaining = words.as_slice();
         while !remaining.is_empty() {
-            let mut count = remaining.len().min(self.config.max_len);
-            let encoding = loop {
+            let window = fit_window(remaining.len(), self.config.max_len, self.max_tokens, |count| {
                 let mut sequence = prompt.clone();
                 sequence.extend(remaining[..count].iter().map(Match::as_str));
                 let encoding = self
                     .tokenizer
                     .encode(sequence, true)
                     .map_err(|e| anyhow::anyhow!("encode GLiNER input: {e}"))?;
-                if encoding.len() <= self.max_tokens {
-                    break encoding;
+                Ok((encoding.len(), encoding))
+            })?;
+            let (count, encoding) = match window {
+                Window::Fit(count, encoding) => (count, encoding),
+                Window::OversizedWord => {
+                    // One "word" (a long hash, key or identifier) is too long
+                    // for the model. It is not a name or an address, and the
+                    // regex scan still sees it, so skip it, not the prompt.
+                    hlog!(crate::LOG_DEBUG, "NER skipped one word over the model token limit");
+                    remaining = &remaining[1..];
+                    continue;
                 }
-                ensure!(
-                    count > 1,
-                    "GLiNER label prompt or word exceeds the model token limit"
-                );
-                count /= 2;
             };
             entities.extend(self.infer_window(
                 text,
@@ -713,6 +752,44 @@ mod tests {
             chunks("A 2.5. Next. ééééééééé", 8).collect::<Vec<_>>(),
             ["A 2.5.", " Next.", " ééééééé", "éé"]
         );
+    }
+
+    /// The words `infer` would send in each window, with `None` for a
+    /// skipped word; `tokens[i]` is word i's token count.
+    fn windows(tokens: &[usize], prompt: usize, max_len: usize, limit: usize) -> Result<Vec<Option<Vec<usize>>>> {
+        let mut out = Vec::new();
+        let mut next = 0;
+        while next < tokens.len() {
+            let rest = &tokens[next..];
+            let encode = |count: usize| Ok((prompt + rest[..count].iter().sum::<usize>(), ()));
+            match fit_window(rest.len(), max_len, limit, encode)? {
+                Window::Fit(count, ()) => {
+                    out.push(Some((next..next + count).collect()));
+                    next += count;
+                }
+                Window::OversizedWord => {
+                    out.push(None);
+                    next += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn an_oversized_word_is_skipped_and_the_rest_of_the_prompt_is_scanned() {
+        assert_eq!(
+            windows(&[1, 1, 600, 1, 1], 5, 384, 512).unwrap(),
+            [Some(vec![0, 1]), None, Some(vec![3, 4])]
+        );
+        assert_eq!(windows(&[700], 5, 384, 512).unwrap(), [None]);
+        assert_eq!(windows(&[2; 5], 5, 2, 512).unwrap(), [Some(vec![0, 1]), Some(vec![2, 3]), Some(vec![4])]);
+    }
+
+    #[test]
+    fn a_label_prompt_over_the_limit_is_still_an_error() {
+        let error = windows(&[1, 1], 600, 384, 512).unwrap_err();
+        assert!(error.to_string().contains("label prompt exceeds"), "{error}");
     }
 
     #[test]
