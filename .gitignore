@@ -9,9 +9,6 @@ node_modules/
 /aidlp-sanitizer/dist
 /aidlp-sanitizer/.fastembed_cache
 /aidlp-sanitizer/models/gliner/
-/file-exchange-sample/host/target
-/file-exchange-sample/host/exchange
-/file-exchange-native/host/target
 
 # Native host logs
 /aidlp-sanitizer/aidlp-host.log

@@ -264,23 +264,40 @@ test('public vs admin routes', async (t) => {
   const adminOnly = [
     ['get', '/api/history'], ['get', '/api/history/export.csv'], ['get', '/api/stats'], ['del', '/api/history'],
     ['post', '/api/policies'], ['patch', '/api/policies/pol-device'], ['del', '/api/policies/pol-device'],
-    ['post', '/api/policies/upload'], ['post', '/api/policies/validate'], ['post', '/api/policies/pol-device/reset'],
-    ['post', '/api/text']
+    ['post', '/api/policies/upload'], ['post', '/api/policies/validate'], ['post', '/api/policies/pol-device/reset']
   ];
   for (const [m, p] of adminOnly) assert.equal((await anon[m](p, {})).status, 401, `${m} ${p}`);
-
-  // /api/text (raw prompt text) works for an admin off Vercel.
-  const r = await api(srv.base, await login(srv.base)).post('/api/text', { tool: 'chatgpt', text: 'mail me at a@b.co' });
-  assert.equal(r.status, 200);
 });
 
-test('/api/text is switched off on Vercel', async (t) => {
-  const srv = await startServer({ VERCEL: '1' });
+test('/api/text is gone: raw prompt text never reaches the server', async (t) => {
+  const srv = await startServer();
   t.after(() => srv.stop());
-  const token = await login(srv.base);
-  const r = await api(srv.base, token).post('/api/text', { tool: 'chatgpt', text: 'hello' });
+  const r = await api(srv.base, await login(srv.base)).post('/api/text', { tool: 'chatgpt', text: 'mail me at a@b.co' });
   assert.equal(r.status, 404);
-  assert.match(r.json.message, /disabled/);
+  assert.ok(!fs.existsSync(path.join(srv.logDir, 'text.log')));
+});
+
+test('/api/file checks the name only and never reports a clean scan', async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.stop());
+  const upload = async (name) => {
+    const fd = new FormData();
+    fd.append('file', new Blob(['hello']), name);
+    const res = await fetch(srv.base + '/api/file', { method: 'POST', body: fd });
+    return { status: res.status, json: await res.json() };
+  };
+
+  const blocked = await upload('payload.exe ');
+  assert.equal(blocked.status, 400);
+  assert.equal(blocked.json.reason, 'blocked-extension');
+
+  const ok = await upload('notes.txt');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.danger, false);
+  assert.equal(ok.json.scanned, false, 'a name check is never reported as a clean scan');
+
+  const health = await api(srv.base).get('/health');
+  assert.equal(health.json.scanner.available, false);
 });
 
 test('the console shell is never cached and carries the CSP', async (t) => {

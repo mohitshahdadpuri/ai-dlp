@@ -2,9 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');   // deterministic 'replace' tokens
-const { spawn } = require('child_process');
-const fsPromises = fs.promises;  // add this at the top
+const crypto = require('crypto');   // session tokens
 const os = require('os');
 const historyQuery = require('./history-query');
 const app = express();
@@ -17,10 +15,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 // Configurable so a hosted instance can write outside the app directory —
 // under a service account the app folder is often not writable.
 const dataDir = process.env.VERCEL === '1' ? path.join(os.tmpdir(), 'ai-dlp') : __dirname;
-const uploadDir = process.env.AIDLP_UPLOAD_DIR || path.join(dataDir, 'uploads');
 const logDir = process.env.AIDLP_LOG_DIR || path.join(dataDir, 'logs');
 
-fs.mkdirSync(uploadDir, { recursive: true });
 fs.mkdirSync(logDir, { recursive: true });
 
 // Behind Vercel / a reverse proxy, req.ip and req.protocol come from the
@@ -60,426 +56,29 @@ app.use((req, res, next) => {
     next();
 });
 
-// ----- Regex patterns for sensitive data -----
-const PATTERNS_FILE = process.env.AIDLP_PATTERNS_FILE ||
-    require.resolve('./patterns.json');
-
-// Detectors live in patterns.json so they can be tuned without touching code —
-// add a pattern, restart, done.
-//
-// A failure here is FATAL on purpose. If the file is missing or unparseable the
-// alternative is an API that starts cleanly, detects nothing, and reports every
-// prompt as safe: a DLP tool that has silently stopped doing its job is worse
-// than one that visibly refuses to start.
-//
-// Note that these are ordinary JS regexes from a config file, so a careless
-// nested quantifier can hang the scan thread on a crafted input. Treat
-// patterns.json as trusted operator config, not user input.
-const PATTERN_META = {};      // name -> { placeholder }
-
-function loadPatterns() {
-    let raw;
-    try {
-        raw = JSON.parse(fs.readFileSync(PATTERNS_FILE, 'utf8'));
-    } catch (err) {
-        console.error(`FATAL: cannot read patterns from ${PATTERNS_FILE}`);
-        console.error(`  ${err.message}`);
-        console.error('  Detection cannot run without it. Fix the file and restart.');
-        process.exit(1);
-    }
-
-    const defs = raw && raw.patterns;
-    if (!defs || typeof defs !== 'object' || !Object.keys(defs).length) {
-        console.error(`FATAL: ${PATTERNS_FILE} contains no "patterns" object.`);
-        process.exit(1);
-    }
-
-    const compiled = {};
-    let skipped = 0;
-
-    for (const [name, def] of Object.entries(defs)) {
-        const source = typeof def === 'string' ? def : def && def.regex;
-        if (!source) { console.warn(`  pattern "${name}" has no regex — skipped`); skipped++; continue; }
-        try {
-            // One bad regex should cost you that detector, not every detector.
-            compiled[name] = new RegExp(source, (def && def.flags) || '');
-            PATTERN_META[name] = {
-                placeholder: (def && def.placeholder) || name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')
-            };
-        } catch (err) {
-            console.warn(`  pattern "${name}" is not a valid regex (${err.message}) — skipped`);
-            skipped++;
-        }
-    }
-
-    if (!Object.keys(compiled).length) {
-        console.error(`FATAL: no usable patterns in ${PATTERNS_FILE}.`);
-        process.exit(1);
-    }
-
-    console.log(
-        `Loaded ${Object.keys(compiled).length} detector pattern(s) from ${path.basename(PATTERNS_FILE)}` +
-        (skipped ? ` (${skipped} skipped)` : '')
-    );
-    return compiled;
-}
-
-const PATTERNS = loadPatterns();
-
-// What a matched span is replaced with. '' = drop it entirely.
-// Set to something like '[REDACTED]' if you'd rather mark the hole than hide it.
-const REDACTION = '';
-
-// Global variants of the patterns above, compiled once. The originals are
-// non-global (test() only tells us "is there a hit"); to *remove* the sensitive
-// spans we need every match with its offsets.
-const GLOBAL_PATTERNS = Object.entries(PATTERNS).map(([name, re]) => [
-    name,
-    new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g')
-]);
-
-// Every hit of every pattern, sorted by position (widest first on a tie).
-function findMatches(text) {
-    const matches = [];
-
-    for (const [name, re] of GLOBAL_PATTERNS) {
-        re.lastIndex = 0;
-        let m;
-        while ((m = re.exec(text)) !== null) {
-            if (m[0].length === 0) {
-                re.lastIndex++;   // zero-length hit would loop forever
-                continue;
-            }
-            matches.push({
-                pattern: name,
-                value: m[0],
-                start: m.index,
-                end: m.index + m[0].length
-            });
-        }
-    }
-
-    return matches.sort((a, b) => a.start - b.start || b.end - a.end);
-}
-
-// Different patterns often overlap on the same digits (e.g. CreditCard + Visa).
-// Collapse them into single contiguous spans so we cut each region exactly once.
-function mergeMatches(matches) {
-    const merged = [];
-
-    for (const m of matches) {
-        const last = merged[merged.length - 1];
-
-        if (last && m.start <= last.end) {
-            last.end = Math.max(last.end, m.end);
-            if (!last.patterns.includes(m.pattern)) last.patterns.push(m.pattern);
-        } else {
-            merged.push({ start: m.start, end: m.end, patterns: [m.pattern] });
-        }
-    }
-
-    return merged;
-}
-
-// Remove only the matched spans — everything else is returned untouched.
-// --------------------------------------------------
-// Policy-aware enforcement
-// --------------------------------------------------
-//
-// The detectors run unconditionally; the POLICY decides what happens to what
-// they find. Without this the scan endpoints enforced on their own and a
-// disabled policy changed nothing but the label in the console — the whole
-// point of the toggle is that turning a policy off stops it acting.
-//
-// Populated from POLICIES at boot and rebuilt on every accepted PATCH, so a
-// change takes effect on the very next scan rather than at the next restart.
-let detectorIndex = new Map();
-
-function indexDetectors() {
-    detectorIndex = new Map();
-    for (const pol of POLICIES) {
-        for (const d of pol.detectors || []) {
-            detectorIndex.set(String(d).toLowerCase(), pol);
-        }
-    }
-}
-
-const REMOVING_ACTIONS = new Set(['block', 'redact', 'replace']);
-
-// Stand-in values for the 'replace' action.
-//
-// Deterministic: the same input always yields the same token, so an email
-// mentioned three times in one prompt becomes the same placeholder each time
-// and the model can still tell that they refer to one person. A random token
-// per occurrence would destroy that.
-//
-// The salt matters. A bare 6-hex digest of an email address is trivially
-// reversible by anyone with a candidate list — they just hash the list and
-// compare. AIDLP_HASH_SALT makes the mapping specific to this deployment.
-// Without one the tokens are obfuscation, not anonymisation.
-const HASH_SALT = process.env.AIDLP_HASH_SALT || '';
-
-if (!HASH_SALT) {
-    console.warn(
-        "No AIDLP_HASH_SALT set — 'replace' tokens are reversible by dictionary attack. " +
-        'Set one (any long random string, kept stable) if the placeholders leave your network.'
-    );
-}
-
-function placeholderFor(patternName, value) {
-    const label = (PATTERN_META[patternName] && PATTERN_META[patternName].placeholder) ||
-        String(patternName).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
-
-    const digest = crypto.createHash('sha256')
-        .update(HASH_SALT + '\u0000' + String(value))
-        .digest('hex')
-        .slice(0, 6)
-        .toUpperCase();
-
-    return `[${label}_${digest}]`;
-}
-
-// What should happen to one detector hit:
-//   'remove'  — an active policy wants the value gone entirely
-//   'replace' — swap it for a stable stand-in, keeping the sentence readable
-//   'warn'    — an active policy flags it but leaves the text alone
-//   'ignore'  — the policy is inactive, or its action is 'allow'
-//
-// A detector with NO governing policy fails closed and is removed. An unmapped
-// detector is a configuration gap, and leaking the value it matched is a worse
-// outcome than an over-redaction someone will notice and report.
-function dispositionFor(detector) {
-    const policy = detectorIndex.get(String(detector).toLowerCase()) || null;
-    if (!policy) return { disposition: 'remove', policy: null };
-    if (policy.status !== 'active') return { disposition: 'ignore', policy };
-    if (policy.action === 'warn') return { disposition: 'warn', policy };
-    if (policy.action === 'replace') return { disposition: 'replace', policy };
-    if (REMOVING_ACTIONS.has(policy.action)) return { disposition: 'remove', policy };
-    return { disposition: 'ignore', policy };   // 'allow', or anything unrecognised
-}
-
 // True when the named policy is active AND set to block.
 function policyBlocks(id) {
     const pol = POLICIES.find((p) => p.id === id);
     return !!pol && pol.status === 'active' && pol.action === 'block';
 }
 
-function redactText(text) {
-    const found = findMatches(text);
-
-    // Split by what policy says, before anything is cut out of the text.
-    const toRemove = [];
-    const toReplace = [];
-    const toWarn = [];
-    const ignored = [];
-
-    for (const m of found) {
-        const { disposition, policy } = dispositionFor(m.pattern);
-        m.policyId = policy ? policy.id : null;
-        m.policyName = policy ? policy.name : null;
-        m.action = policy ? policy.action : 'redact';
-
-        if (disposition === 'remove') { toRemove.push(m); }
-        else if (disposition === 'replace') {
-            m.replacement = placeholderFor(m.pattern, m.value);
-            toReplace.push(m);
-        }
-        else if (disposition === 'warn') toWarn.push(m);
-        else ignored.push(m);
-    }
-
-    // Both dispositions edit the same string, so they are merged and applied in
-    // one left-to-right pass. Doing them in two passes risks the second pass
-    // matching inside a token the first one just inserted.
-    //
-    // MUST be sorted by start: mergeMatches only compares each match against
-    // the previous one, so unsorted input silently swallows spans into whatever
-    // came before them. Concatenating the two buckets breaks that order even
-    // though findMatches returns sorted results.
-    const acting = [...toRemove, ...toReplace].sort((a, b) => a.start - b.start || a.end - b.end);
-    const spans = mergeMatches(acting);
-
-    // A span can be the merge of several overlapping matches, so it needs its
-    // own verdict. Removal wins over replacement: if any part of the span is
-    // something policy wants gone, keeping a readable stand-in for it would
-    // leak the very thing that was supposed to disappear.
-    const removeStarts = new Set(toRemove.map((m) => m.start));
-    const replaceByStart = new Map(toReplace.map((m) => [m.start, m.replacement]));
-
-    function verdictFor(span) {
-        let swap;
-        for (const m of acting) {
-            if (m.start >= span.end) break;          // sorted, so nothing further overlaps
-            if (m.end <= span.start) continue;
-            if (removeStarts.has(m.start)) return undefined;      // removal wins outright
-            if (swap === undefined) swap = replaceByStart.get(m.start);
-        }
-        return swap;
-    }
-
-    let sanitizedText = '';
-    let cursor = 0;
-    const removedValues = [];
-    const replacements = [];
-
-    for (const s of spans) {
-        const value = text.slice(s.start, s.end);
-        const swap = verdictFor(s);
-
-        if (swap !== undefined) {
-            if (!replacements.some((r) => r.value === value)) {
-                replacements.push({ value, with: swap });
-            }
-        } else if (!removedValues.includes(value)) {
-            removedValues.push(value);
-        }
-
-        sanitizedText += text.slice(cursor, s.start) + (swap !== undefined ? swap : REDACTION);
-        cursor = s.end;
-    }
-
-    sanitizedText += text.slice(cursor);
-
-    return {
-        sanitizedText,
-        removedValues,          // exact substrings the extension must strip from the composer
-        replacements,           // [{ value, with }] — substitute, don't delete
-        matches: toRemove,      // only what policy actually acted on
-        replaced: toReplace,
-        warnings: toWarn,       // flagged for the user, deliberately left in the text
-        ignored,                // matched a detector governed by an inactive/allow policy
-        matchedPatterns: [...new Set(acting.map((m) => m.pattern))]
-    };
-}
-
 // --------------------------------------------------
 // File storage
 // --------------------------------------------------
 
-const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
-        cb(null, uploadDir);
-    },
-
-    filename: (req, file, cb) => {
-        const safeName = path.basename(file.originalname);
-        const uniqueName = `${Date.now()}-${safeName}`;
-
-        cb(null, uniqueName);
-    }
-});
-
+// Uploads are held in memory only long enough to check the name, then
+// dropped. The server does not keep or content-scan files: the local host
+// (aidlp-sanitizer) is the file scanner, and it never sends bytes off the
+// machine.
 const upload = multer({
-    storage,
+    storage: multer.memoryStorage(),
     limits: {
         fileSize: 20 * 1024 * 1024
     }
 });
 
-// Which scanner to use. clamdscan talks to a resident clamd that already holds
-// the signatures in memory; clamscan reloads roughly 300 MB of signatures from
-// disk on EVERY invocation, which takes tens of seconds. On a per-upload path
-// with a 30s timeout that is not a slow path, it is a broken one — so clamd is
-// strongly preferred and the startup banner says so when it is missing.
-//
-//   AIDLP_SCAN_MODE=auto      prefer clamdscan, fall back to clamscan (default)
-//   AIDLP_SCAN_MODE=clamd     clamdscan only; do not fall back
-//   AIDLP_SCAN_MODE=clamscan  force the slow one-shot scanner
-//   AIDLP_SCAN_MODE=off       skip AV entirely (extension blocklist still applies)
-const SCAN_MODE = (process.env.AIDLP_SCAN_MODE || 'auto').toLowerCase();
-
-// On Windows ClamAV is NOT on PATH by default, and a user-scope env var only
-// reaches processes started AFTER it was set — so don't rely on the environment
-// alone: probe the usual install locations too. CLAMSCAN_PATH still wins.
-function findBinary(baseName) {
-    const exeName = process.platform === 'win32' ? `${baseName}.exe` : baseName;
-
-    const candidates = [
-        process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'ClamAV', exeName),
-        `C:\\Program Files\\ClamAV\\${exeName}`,
-        `C:\\Program Files (x86)\\ClamAV\\${exeName}`,
-        `C:\\ClamAV\\${exeName}`
-    ].filter(Boolean);
-
-    for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) return { path: candidate, via: 'auto-detected', found: true };
-    }
-
-    // Walk PATH rather than assume. An earlier version treated "PATH lookup" as
-    // never-usable, which mislabelled every POSIX box that DOES have the binary
-    // installed — the startup banner warned about a scanner that was working.
-    const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-    for (const dir of dirs) {
-        const candidate = path.join(dir, exeName);
-        if (fs.existsSync(candidate)) return { path: candidate, via: 'PATH', found: true };
-    }
-
-    return { path: exeName, via: 'PATH', found: false };
-}
-
-function resolveScanner() {
-    if (SCAN_MODE === 'off') {
-        return { path: null, via: 'disabled', found: false, kind: 'none' };
-    }
-
-    // An explicit path wins, but we still need to know WHICH tool it is — the
-    // two take different arguments.
-    if (process.env.CLAMSCAN_PATH) {
-        const p = process.env.CLAMSCAN_PATH;
-        return {
-            path: p,
-            via: 'CLAMSCAN_PATH',
-            found: fs.existsSync(p),
-            kind: /clamdscan/i.test(path.basename(p)) ? 'clamd' : 'clamscan'
-        };
-    }
-
-    if (SCAN_MODE === 'auto' || SCAN_MODE === 'clamd') {
-        const d = findBinary('clamdscan');
-        if (d.found) return { ...d, kind: 'clamd' };
-        if (SCAN_MODE === 'clamd') return { ...d, kind: 'clamd' };   // no silent downgrade
-    }
-
-    return { ...findBinary('clamscan'), kind: 'clamscan' };
-}
-
-const scanner = resolveScanner();
-const CLAMSCAN_PATH = scanner.path;
-
-// Resolved once at boot. Flipped to false the first time a spawn proves the
-// binary is unusable, so a box with no scanner pays for at most one doomed
-// spawn instead of one per upload.
-let scannerAvailable = scanner.found;
-
-// No scanner on this box (dev machines, CI): let the upload through with a loud
-// warning so the POC still runs. Flip to true for fail-closed behaviour.
-const FAIL_CLOSED_WHEN_SCANNER_MISSING = false;
-
-// clamscan spends most of this budget loading signatures before it looks at the
-// file at all, so it gets a much larger allowance than clamd, which answers in
-// milliseconds once it is warm.
-const SCAN_TIMEOUT_MS = Number(process.env.AIDLP_SCAN_TIMEOUT_MS) ||
-    (scanner.kind === 'clamd' ? 30 * 1000 : 120 * 1000);
-
-// clamdscan hands clamd a path by default, which means the DAEMON must be able
-// to read it — on Windows clamd runs as LocalSystem and the uploads directory
-// often sits somewhere it cannot reach, which surfaces as a confusing "lstat()
-// failed" rather than a permission error. --stream sends the bytes over the
-// socket instead and sidesteps the whole question. Set AIDLP_CLAMD_STREAM=0 to
-// pass paths instead once you have confirmed clamd can read the uploads dir.
-const CLAMD_STREAM = process.env.AIDLP_CLAMD_STREAM !== '0';
-
-function scanArgsFor(filePath) {
-    if (scanner.kind === 'clamd') {
-        const args = ['--no-summary'];
-        if (CLAMD_STREAM) args.push('--stream');
-        return [...args, filePath];
-    }
-    return ['--stdout', filePath];
-}
-
-// When no AV is present this list is the ONLY thing standing between a
-// malicious upload and the page, so it can't stay a single case-sensitive
+// The server does no content scan, so this list is the only thing it checks
+// before an upload reaches the page. It can't stay a single case-sensitive
 // endsWith('exe'). Binaries, installers and Windows script hosts — formats with
 // essentially no legitimate "please review this" use against an AI chat tool.
 //
@@ -519,315 +118,51 @@ function blockedExtension(originalName) {
     return BLOCKED_EXTENSIONS.has(ext) ? ext : null;
 }
 
-// ClamAV reports an unopenable file as "Can't open file <path>: <errno>". On
-// Windows, 225 (ERROR_VIRUS_INFECTED) and 226 (ERROR_VIRUS_DELETED) mean the
-// OS's on-access antivirus refused the open because the file is infected.
-function osAvBlocked(clamOutput) {
-    return /Can't open file .*:\s*22[56]\b/i.test(clamOutput);
-}
-
-// Helper: scan file with ClamAV (clamscan command).
-// Always resolves to { danger, scanned, reason } — never rejects, so a missing
-// or wedged scanner degrades the upload instead of taking the server down.
-function scanFile(filePath) {
-    return new Promise((resolve) => {
-        let settled = false;
-        let timer = null;
-
-        const done = (result) => {
-            if (settled) return;
-            settled = true;
-            if (timer) clearTimeout(timer);
-            resolve(result);
-        };
-
-        const unavailable = (reason) => done({
-            danger: FAIL_CLOSED_WHEN_SCANNER_MISSING,
-            scanned: false,
-            reason
-        });
-
-        // Known-absent scanner: answer straight away. No spawn, no ENOENT, and
-        // no repeat of the same warning line on every upload.
-        //
-        // The reason distinguishes "an operator turned this off" from "it is
-        // supposed to be here and isn't" — an audit reading `scanned: false`
-        // needs to know which of those it is looking at.
-        if (!scannerAvailable) {
-            return unavailable(SCAN_MODE === 'off' ? 'scanning-disabled' : 'clamscan-not-installed');
-        }
-
-        let clam;
-        try {
-            clam = spawn(CLAMSCAN_PATH, scanArgsFor(filePath));
-        } catch (err) {
-            // Synchronous throw, e.g. EACCES on a bad CLAMSCAN_PATH
-            console.warn(`ClamAV could not be started: ${err.code || err.message}`);
-            return unavailable(err.code || 'spawn-failed');
-        }
-
-        timer = setTimeout(() => {
-            console.warn(`ClamAV timed out after ${SCAN_TIMEOUT_MS}ms — killing it`);
-            clam.kill();
-            unavailable('scan-timeout');
-        }, SCAN_TIMEOUT_MS);
-
-        let output = '';
-        let errOutput = '';
-        clam.stdout.on('data', (data) => { output += data.toString(); });
-        clam.stderr.on('data', (data) => {
-            const text = data.toString();
-            errOutput += text;
-            console.error('ClamAV stderr:', text.trim());
-        });
-
-        // REQUIRED: without this listener a missing binary emits an unhandled
-        // 'error' event (spawn clamscan ENOENT) that crashes the whole process,
-        // and the promise above would never settle.
-        clam.on('error', (err) => {
-            if (settled) return;
-
-            if (err.code === 'ENOENT') {
-                console.warn(
-                    `ClamAV not found ("${CLAMSCAN_PATH}") — skipping virus scan. ` +
-                    `Install ClamAV and/or set CLAMSCAN_PATH to enable it. ` +
-                    `Further uploads will skip the scan without retrying.`
-                );
-                scannerAvailable = false;   // don't re-probe a binary that isn't there
-                return unavailable('clamscan-not-installed');
-            }
-            console.warn(`ClamAV failed to run: ${err.message}`);
-            unavailable(err.code || 'spawn-error');
-        });
-
-        clam.on('close', (code) => {
-            // On Windows a failed spawn emits 'error' AND then 'close' carrying the
-            // errno as the exit code (-4058 for ENOENT) — already reported, drop it.
-            if (settled) return;
-
-            // clamscan exit codes: 0 = clean, 1 = virus found, 2 = scan error.
-            // Anything else (or null, i.e. killed by a signal) is not a verdict.
-            if (code !== 0 && code !== 1) {
-                // On Windows, Defender (or another on-access AV) can block the
-                // file the moment multer writes it. ClamAV then cannot open it
-                // and exits 2 with "Can't open file <path>: 225" — Win32
-                // ERROR_VIRUS_INFECTED (226 is ERROR_VIRUS_DELETED). That is not
-                // "unscanned": the OS's own scanner has already said the file is
-                // infected, so report it as dangerous instead of letting it
-                // through as an unchecked upload.
-                if (process.platform === 'win32' && osAvBlocked(errOutput + output)) {
-                    console.warn('ClamAV could not open the file: Windows blocked it as infected');
-                    return done({ danger: true, scanned: true, reason: 'blocked-by-os-av' });
-                }
-                console.warn(`ClamAV exited with ${code} — treating as unscanned`);
-                return unavailable('clamscan-error');
-            }
-
-            // Exit code is authoritative. Do NOT substring-test for "infected":
-            // clamscan's summary always prints "Infected files: 0", so a plain
-            // includes('infected') flags every clean file as a virus.
-            const infectedCount = /Infected files:\s*([1-9]\d*)/i.test(output);
-            const danger = code === 1 || infectedCount;
-
-            done({ danger, scanned: true, reason: danger ? 'virus-found' : 'clean' });
-        });
-    });
-}
-
-// --------------------------------------------------
-// TEXT API
-// --------------------------------------------------
-
-// /api/text takes raw prompt text over the network. The extension no longer
-// calls it (prompts are scanned on the machine by the native host), so on a
-// hosted deployment it is switched off entirely, and elsewhere it is an admin
-// diagnostic behind requireAdmin. requireAdmin is a hoisted function declared
-// with the admin auth code further down.
-app.post('/api/text', (req, res, next) => {
-    if (process.env.VERCEL === '1') {
-        return res.status(404).json({ success: false, message: '/api/text is disabled on hosted deployments' });
-    }
-    next();
-}, (req, res, next) => requireAdmin(req, res, next), (req, res) => {
-    const { tool, text } = req.body;
-
-    if (!text) {
-        return res.status(400).json({
-            success: false,
-            message: 'Text is required'
-        });
-    }
-
-    // ----- Scan, then let policy decide what actually gets cut -----
-    const { sanitizedText, removedValues, replacements, matches, replaced,
-            warnings, ignored, matchedPatterns } = redactText(text);
-    const danger = matches.length > 0 || replaced.length > 0;
-
-    // Log the text (even if dangerous, for audit)
-    const logEntry = [
-        '----------------------------------------',
-        `Timestamp: ${new Date().toISOString()}`,
-        `Tool: ${tool || 'unknown'}`,
-        `Danger: ${danger}`,
-        matchedPatterns.length ? `Matched patterns: ${matchedPatterns.join(', ')}` : '',
-        matches.length ? `Removed: ${matches.map((m) => `${m.pattern}="${m.value}"`).join(', ')}` : '',
-        // The mapping is logged so an incident can be traced from a placeholder
-        // seen in a prompt back to the value it stood for.
-        replaced.length ? `Replaced: ${replaced.map((m) => `${m.pattern}="${m.value}" -> ${m.replacement}`).join(', ')}` : '',
-        warnings.length ? `Warned: ${warnings.map((m) => m.pattern).join(', ')}` : '',
-        // Recorded so an audit can tell "nothing matched" apart from "something
-        // matched but a disabled policy let it through" — the second is a
-        // deliberate operator decision and needs to be visible.
-        ignored.length
-            ? `Allowed by policy: ${ignored.map((m) => `${m.pattern} (${m.policyId || 'unmapped'})`).join(', ')}`
-            : '',
-        `Text:`,
-        text,
-        danger ? `Sanitized:\n${sanitizedText}` : ''
-    ].filter(Boolean).join('\n') + '\n';
-
-    const logFile = path.join(logDir, 'text.log');
-    fs.appendFile(logFile, logEntry, (err) => {
-        if (err) {
-            console.error('Failed to write log:', err);
-            return res.status(500).json({
-                success: false,
-                message: 'Failed to save text'
-            });
-        }
-
-        console.log(
-            `Text saved: ${text.length} chars, danger=${danger}, ` +
-            `removed=${matches.length} span(s), replaced=${replaced.length}, warned=${warnings.length}, allowed-by-policy=${ignored.length}`
-        );
-
-        res.json({
-            success: true,
-            message: danger
-                ? (matches.length ? 'Sensitive data found and removed' : 'Sensitive data found and replaced')
-                : 'Text saved',
-            danger,
-            matchedPatterns: matchedPatterns.length ? matchedPatterns : undefined,
-            // The extension strips exactly these substrings from the composer,
-            // so text the user typed after the scan started is preserved.
-            removedValues,
-            // Substitutions, kept separate from removals: the extension has to
-            // swap these in rather than delete them, and a client that doesn't
-            // understand the field simply won't act on them, instead of
-            // deleting text it was meant to rewrite.
-            replacements,
-            matches: [...matches, ...replaced].map((m) => ({
-                pattern: m.pattern, value: m.value, start: m.start, end: m.end,
-                policyId: m.policyId, policyName: m.policyName, action: m.action,
-                replacement: m.replacement            // undefined unless action is 'replace'
-            })),
-            // Flagged but deliberately left in place ('warn' policies).
-            warnings: warnings.map((m) => ({
-                pattern: m.pattern, policyId: m.policyId, policyName: m.policyName
-            })),
-            // Detectors that fired but whose policy is inactive or set to allow.
-            // Returned so the console can show that a disabled policy is the
-            // reason something went through, rather than appearing to miss it.
-            allowedByPolicy: ignored.map((m) => ({
-                pattern: m.pattern, policyId: m.policyId, policyName: m.policyName
-            })),
-            sanitizedText
-        });
-    });
-});
-
 // --------------------------------------------------
 // FILE API
 // --------------------------------------------------
 
-app.post('/api/file', upload.single('file'), async (req, res) => {
+app.post('/api/file', upload.single('file'), (req, res) => {
     if (!req.file) {
         return res.status(400).json({ success: false, message: 'File is required' });
     }
 
-    console.log(`File saved: ${req.file.originalname} -> ${req.file.filename}`);
-
-    try {
-        const filePath = path.join(req.file.destination, req.file.filename);
-
-        // Both file checks below are detectors of pol-malware. If an admin has
-        // disabled that policy, the checks still RUN and still report — they
-        // just stop rejecting the upload. Enforcing regardless would make the
-        // toggle cosmetic.
-        const enforcing = policyBlocks('pol-malware');
-
-        // Cheap check first — no point scanning bytes we'll reject on name.
-        const badExt = blockedExtension(req.file.originalname);
-        if (badExt) {
-            if (enforcing) {
-                console.log(`Rejected ${req.file.originalname}: blocked extension ${badExt}`);
-                await fsPromises.unlink(filePath).catch(() => {});
-                return res.status(400).json({
-                    success: false,
-                    danger: true,
-                    reason: 'blocked-extension',
-                    policyId: 'pol-malware',
-                    message: `Files of type ${badExt} are not allowed`,
-                    scan: { danger: true, scanned: false, reason: 'blocked-extension' }
-                });
-            }
-            console.log(
-                `Allowed ${req.file.originalname} despite extension ${badExt}: ` +
-                `pol-malware is not blocking`
-            );
-        }
-
-        const scan = await scanFile(filePath);
-
-        console.log(
-            `Scan result for ${req.file.filename}: ` +
-            `scanned=${scan.scanned}, danger=${scan.danger}, reason=${scan.reason}`
-        );
-
-        if (scan.danger && enforcing) {
-            // Remove the dangerous file using promise-based unlink
-            await fsPromises.unlink(filePath).catch(() => {});
-            return res.status(400).json({
-                success: false,
-                danger: true,
-                reason: scan.reason,
-                policyId: 'pol-malware',
-                message: 'File contains a virus or is dangerous',
-                scan
-            });
-        }
-
-        // An infected file that policy says not to block is still not something
-        // to keep sitting in the uploads directory.
-        if (scan.danger && !enforcing) {
-            await fsPromises.unlink(filePath).catch(() => {});
-            console.warn(
-                `${req.file.originalname} is dangerous (${scan.reason}) but pol-malware ` +
-                `is not blocking — allowed through, file discarded`
-            );
-        }
-
-        // File is safe – return success
-        res.json({
-            success: true,
-            message: 'File saved',
-            danger: false,
-            // scanned=false means the verdict is "not checked", not "clean".
-            // Lifted to the top level so a client can't miss it by only reading
-            // `danger`, which is what the extension used to do.
-            scanned: scan.scanned,
-            scan,
-            file: {
-                originalName: req.file.originalname,
-                savedName: req.file.filename,
-                size: req.file.size,
-                mimeType: req.file.mimetype
-            }
+    // The blocked-type check is a detector of pol-malware. If an admin has
+    // disabled that policy, the check still RUNS and still reports, it just
+    // stops rejecting the upload. Enforcing regardless would make the toggle
+    // cosmetic.
+    const badExt = blockedExtension(req.file.originalname);
+    if (badExt && policyBlocks('pol-malware')) {
+        console.log(`Rejected ${req.file.originalname}: blocked extension ${badExt}`);
+        return res.status(400).json({
+            success: false,
+            danger: true,
+            reason: 'blocked-extension',
+            policyId: 'pol-malware',
+            message: `Files of type ${badExt} are not allowed`,
+            scan: { danger: true, scanned: false, reason: 'blocked-extension' }
         });
-    } catch (error) {
-        console.error('File scan error:', error);
-        res.status(500).json({ success: false, message: 'Internal error during scan' });
     }
+    if (badExt) {
+        console.log(`Allowed ${req.file.originalname} despite extension ${badExt}: pol-malware is not blocking`);
+    }
+
+    // Nothing here reads the bytes, so the verdict is "not checked", never
+    // "clean". The extension treats scanned=false as a failed scan and lets its
+    // onUnscannable setting decide.
+    const scan = { danger: false, scanned: false, reason: 'no-content-scan' };
+    res.json({
+        success: true,
+        message: 'File name checked; contents not scanned',
+        danger: false,
+        scanned: false,
+        scan,
+        file: {
+            originalName: req.file.originalname,
+            size: req.file.size,
+            mimeType: req.file.mimetype
+        }
+    });
 });
 
 // --------------------------------------------------
@@ -835,7 +170,7 @@ app.post('/api/file', upload.single('file'), async (req, res) => {
 // --------------------------------------------------
 // The authoritative policy set. In Phase 1 the extension displays these
 // read-only: the console shows what is being enforced, it does not decide it.
-// `detectors` ties a policy to the pattern names /api/text reports, which is
+// `detectors` ties a policy to the pattern names the local host reports, which is
 // how the extension maps a finding back to the policy that governed it.
 
 const POLICIES = [
@@ -1448,7 +783,6 @@ function saveOverrides() {
 loadCustomPolicies();
 loadOverrides();
 loadPolicyMeta();
-indexDetectors();
 
 // ---- Admin Authentication Endpoints ---------------------------------------
 app.post('/api/admin/login', (req, res) => {
@@ -1570,7 +904,6 @@ app.post('/api/policies', requireAdmin, (req, res) => {
         });
     }
     recordChange(req, [pol.id]);
-    indexDetectors();
     saveCustomPolicies();
     console.log(`Policy ${pol.id} created/updated by admin (now v${POLICY_VERSION})`);
     res.json({ success: true, version: POLICY_VERSION, policy: decoratePolicy(pol) });
@@ -1640,7 +973,6 @@ app.post('/api/policies/upload', requireAdmin, (req, res) => {
     }
 
     recordChange(req, imported.map((p) => p.id));
-    indexDetectors();
     saveCustomPolicies();
     console.log(`Admin uploaded ${imported.length} policy definition(s) (now v${POLICY_VERSION})`);
     res.json({
@@ -1660,7 +992,6 @@ app.delete('/api/policies/:id', requireAdmin, (req, res) => {
     }
     const [removed] = POLICIES.splice(idx, 1);
     recordChange(req, [], { removed: [removed.id] });
-    indexDetectors();
     saveCustomPolicies();
     console.log(`Custom policy ${removed.id} deleted by admin (now v${POLICY_VERSION})`);
     res.json({ success: true, version: POLICY_VERSION, deletedId: removed.id });
@@ -1732,7 +1063,6 @@ app.patch('/api/policies/:id', requireAdmin, (req, res) => {
         // Enforcement reads this map, so it must be rebuilt here — otherwise the
         // write persists and the version bumps while scans carry on using the
         // old decision until the next restart.
-        indexDetectors();
         if (pol.custom) saveCustomPolicies();
         else saveOverrides();
         console.log(
@@ -1760,7 +1090,6 @@ app.post('/api/policies/:id/reset', requireAdmin, (req, res) => {
     if (changed) {
         Object.assign(pol, base);
         recordChange(req, [pol.id]);
-        indexDetectors();
         saveOverrides();
         console.log(`Policy ${pol.id} reset to defaults (now v${POLICY_VERSION})`);
     }
@@ -1870,23 +1199,15 @@ app.get('/health', (req, res) => {
     res.json({
         status: 'OK',
         timestamp: new Date().toISOString(),
-        // So "is the scanner actually up?" is answerable without uploading
-        // a file and reading the logs.
-        scanner: {
-            available: scannerAvailable,
-            path: CLAMSCAN_PATH,
-            via: scanner.via,
-            kind: scanner.kind,
-            mode: SCAN_MODE,
-            failClosed: FAIL_CLOSED_WHEN_SCANNER_MISSING
-        },
+        // The server checks file names only. `available: false` tells the
+        // extension's popup that uploads sent here are not content-scanned.
+        scanner: { available: false, reason: 'no-content-scan' },
         blockedExtensions: [...BLOCKED_EXTENSIONS]
     });
 });
 
 app.listen(PORT, HOST, () => {
     console.log(`AI DLP API listening on ${HOST}:${PORT}`);
-    console.log(`  uploads: ${uploadDir}`);
     console.log(`  logs:    ${logDir}`);
 
     // Print the LAN addresses, so the value to put in the extension's
@@ -1901,33 +1222,8 @@ app.listen(PORT, HOST, () => {
         }
     }
 
-    // Surface the scanner situation at startup instead of on the first upload.
-    if (SCAN_MODE === 'off') {
-        console.warn('Virus scanning: DISABLED (AIDLP_SCAN_MODE=off) — extension blocklist still applies');
-    } else if (scannerAvailable) {
-        console.log(`Virus scanning: ${CLAMSCAN_PATH} (${scanner.via}, ${scanner.kind})`);
-        if (scanner.kind === 'clamd') {
-            console.log(`  via the clamd daemon${CLAMD_STREAM ? ' (--stream)' : ' (path hand-off)'}, timeout ${SCAN_TIMEOUT_MS}ms`);
-        } else {
-            // Worth shouting about: clamscan reloads the whole signature set on
-            // every single upload, which is tens of seconds each time. It works,
-            // but it is not something to leave running in front of users.
-            console.warn(
-                `  WARNING: this is the one-shot scanner. It reloads ~300MB of signatures ` +
-                `on EVERY upload (tens of seconds each). Install and start the clamd ` +
-                `service and this will pick up clamdscan automatically. Timeout raised ` +
-                `to ${SCAN_TIMEOUT_MS}ms to compensate.`
-            );
-        }
-    } else {
-        console.warn(
-            `Virus scanning: ${scanner.kind === 'clamd' ? 'clamdscan' : 'clamscan'} not located ` +
-            `(${scanner.via}: "${CLAMSCAN_PATH}") — ` +
-            `uploads will be ${FAIL_CLOSED_WHEN_SCANNER_MISSING ? 'REJECTED' : 'allowed through unscanned'}`
-        );
-        console.warn(
-            `  extension blocklist is still enforced (${BLOCKED_EXTENSIONS.size} types)`
-        );
-        console.warn('  see SETUP-CLAMAV.md to install it');
-    }
+    console.log(
+        `File uploads: name check only (${BLOCKED_EXTENSIONS.size} blocked types); ` +
+        'contents are scanned by the local host, not here'
+    );
 });

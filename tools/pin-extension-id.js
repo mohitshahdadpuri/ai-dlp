@@ -37,7 +37,7 @@ const MANIFESTS = [
   'aidlp-sanitizer/extension/manifest.json'
 ];
 
-/** Chrome's ID derivation. Verified against aidlp-file-scanner's key/ID pair. */
+/** Chrome's ID derivation. Verified against a known key/ID pair. */
 function idFromPublicKey(b64) {
   const der = Buffer.from(b64, 'base64');
   const hash = crypto.createHash('sha256').update(der).digest('hex').slice(0, 32);
