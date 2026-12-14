@@ -1279,4 +1279,4 @@ app.listen(PORT, HOST, () => {
         `File uploads: name check only (${BLOCKED_EXTENSIONS.size} blocked types); ` +
         'contents are scanned by the local host, not here'
     );
-});
+});
