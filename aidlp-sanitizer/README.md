@@ -200,6 +200,11 @@ cd install
 Needs [Inno Setup 6](https://jrsoftware.org/isdl.php) on the build machine —
 nothing on the target machine. The result lands in `aidlp-sanitizer/dist/`.
 
+The script finds `ISCC.exe` under Program Files, under
+`%LOCALAPPDATA%\Programs\Inno Setup 6` (where `winget install
+JRSoftware.InnoSetup` puts a per-user install), or on `PATH`; `-Iscc <path>`
+overrides all three.
+
 Before handing a build to a PC, check it: point `install\check-package.ps1` at
 the portable folder or at an installed copy (`"$env:LOCALAPPDATA\AI DLP\Host"`).
 It lists every file the configured engine needs (OCR models, GLiNER, the MiniLM
@@ -210,10 +215,6 @@ check reports `ok`.
 .\check-package.ps1 -Path ..\dist\AIDLPAssist-native-host-win-x64
 .\check-package.ps1 -Path "$env:LOCALAPPDATA\AI DLP\Host"
 ```
-The script finds `ISCC.exe` under Program Files, under
-`%LOCALAPPDATA%\Programs\Inno Setup 6` (where `winget install
-JRSoftware.InnoSetup` puts a per-user install), or on `PATH`; `-Iscc <path>`
-overrides all three.
 
 The default build bundles both model tiers, so fill them first, once per build
 machine (see [Local GLiNER detection](#local-gliner-detection) for the GLiNER files). `cargo test` does
