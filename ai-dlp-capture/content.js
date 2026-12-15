@@ -63,9 +63,13 @@
   }
 
   const VERDICT_TTL_MS = 30 * 1000;         // reuse a typing verdict for this long
-  // What the DLP SERVER will look at. The local engine advertises its own cap
-  // and is not bound by this one — see sizeCapFor().
-  const MAX_FILE_BYTES = 1000 * 1024 * 1024;
+  // What the DLP SERVER will look at: the same 20 MB it accepts, so a larger
+  // file is not uploaded only to be refused (K-2). The local engine advertises
+  // its own cap and is not bound by this one — see sizeCapFor().
+  const MAX_FILE_BYTES = 20 * 1024 * 1024;
+  // The local host's default cap (maxSizeMb 500), assumed until it reports its
+  // own. A host set lower refuses the file itself.
+  const NATIVE_DEFAULT_MAX_BYTES = 500 * 1024 * 1024;
   const FILE_DEDUP_MS = 1500;
   // How long to wait for the page to show an attachment before deciding the
   // hand-back silently failed and trying another route. A site that accepts a
@@ -2105,11 +2109,12 @@
   function sizeCapFor(engine) {
     if (engine !== 'native') return { bytes: MAX_FILE_BYTES, why: 'the DLP server' };
     // nativeMaxBytes is what the host itself reported, mirrored into storage by
-    // the worker. Until it has been read once, fall back to the API cap rather
-    // than to "no limit" — a wrong guess upwards is a long hold that then fails.
+    // the worker. Until it has been read once, assume the host's default cap
+    // rather than "no limit" (a wrong guess upwards is a long hold that then
+    // fails) or the server's 20 MB (which would refuse ordinary documents).
     return nativeMaxBytes
       ? { bytes: nativeMaxBytes, why: 'the local host' }
-      : { bytes: MAX_FILE_BYTES, why: 'the local host (cap not yet known)' };
+      : { bytes: NATIVE_DEFAULT_MAX_BYTES, why: 'the local host (cap not yet known)' };
   }
 
   async function processFile(file, via, alive) {
@@ -2459,7 +2464,15 @@
       }
       // A value the user chose to keep must not be stripped again by the next
       // typing scan. The submit gate re-checks it against policy regardless.
-      const subs = asSubs(msg.removedValues, msg.replacements).filter((x) => !approved.has(x.value));
+      // A value under a `block` policy stays in the box: block holds the
+      // prompt for the user to fix, it does not edit it. The host's
+      // removedValues include block values, and stripping them here let a
+      // second Enter send the rest of a blocked prompt (K-9).
+      const blockedValues = new Set((msg.matches || [])
+        .filter((m) => m && m.value && (m.action || POLICY.actionFor(m.pattern)) === 'block')
+        .map((m) => m.value));
+      const subs = asSubs(msg.removedValues, msg.replacements)
+        .filter((x) => !approved.has(x.value) && !blockedValues.has(x.value));
       const beforeEdit = readText(findComposer());
       redactComposerWithRetry(subs)
         .then((changed) => {
