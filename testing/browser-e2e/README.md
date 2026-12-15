@@ -53,8 +53,9 @@ toggles (POL-01/02) and admin checks sign in through `/api/admin/login`.
 
 The server only accepts audit events from browsers that send its ingest key
 (`AIDLP_INGEST_TOKEN` on the server, **Audit key** in the extension popup).
-The suite does not set an audit key in its throwaway profile, so the server's
-audit log receives no events during the run and `PRIV-02` checks an empty log.
+With an audit key set (above), the run's events reach the server's audit log:
+`AUD-04` checks that they arrive and `PRIV-02` checks they hold no matched
+values. Without one, the log stays empty and `PRIV-02` passes trivially.
 
 Then run from the repository root:
 
