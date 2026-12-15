@@ -292,6 +292,16 @@ test('/api/file checks the name only and never reports a clean scan', async (t) 
   assert.equal(blocked.status, 400);
   assert.equal(blocked.json.reason, 'blocked-extension');
 
+  // Over the 20 MB limit: a clear 413, not a bare 500, and never "clean".
+  const bigFd = new FormData();
+  bigFd.append('file', new Blob([Buffer.alloc(20 * 1024 * 1024 + 1)]), 'big.txt');
+  const bigRes = await fetch(srv.base + '/api/file', { method: 'POST', body: bigFd });
+  const big = await bigRes.json();
+  assert.equal(bigRes.status, 413);
+  assert.equal(big.reason, 'too-large');
+  assert.equal(big.scanned, false);
+  assert.match(big.message, /20 MB/);
+
   const ok = await upload('notes.txt');
   assert.equal(ok.status, 200);
   assert.equal(ok.json.danger, false);

@@ -542,7 +542,7 @@ well below what's on screen means a wrapper was matched instead of the editor.
 | `PASTE_GATE_TIMEOUT_MS` | 15000 | How long a large paste may be held |
 | `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Idle budget for a file: read + upload + check |
 | `UPLOAD_GATE_TIMEOUT_NATIVE_MS` | 120000 | The same for the local engine, which rewrites the file |
-| `MAX_FILE_BYTES` | 1000 MB | What the extension sends on the server path (the server itself accepts 20 MB) |
+| `MAX_FILE_BYTES` | 20 MB | What the extension sends on the server path (the server accepts the same 20 MB) |
 | `VERDICT_TTL_MS` | 30000 | How long a typing verdict is reused |
 | `SHOW_STATUS_UI` | `true` | The spinner / blocked pill |
 | `DEBUG` | `false` | Counter badge **and prompt text in the console** — keep off |
