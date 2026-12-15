@@ -26,7 +26,9 @@
 
   // Hold budgets. Files get longer: reading bytes + upload + a virus scan.
   const INPUT_DEBOUNCE_MS = 1000;
-  const SUBMIT_GATE_TIMEOUT_MS = 10 * 1000;
+  // Longer than native.js waits for a host that is still loading its models, so
+  // the host's own answer arrives before the gate gives up.
+  const SUBMIT_GATE_TIMEOUT_MS = 22 * 1000;
   // A text paste at least this long is held and scanned BEFORE the page sees
   // it. Some tools turn a long paste into an attachment instead of putting it
   // in the box — Claude does from about 4,000 characters (measured) — and an
@@ -36,7 +38,7 @@
   const PASTE_HOLD_CHARS = 2000;
   // How long a held paste may wait for its verdict. Long text goes through the
   // local model, which is slower than a short prompt.
-  const PASTE_GATE_TIMEOUT_MS = 15 * 1000;
+  const PASTE_GATE_TIMEOUT_MS = 22 * 1000;
   // A held send says "Still checking on device…" once it has waited this long.
   const GATE_SLOW_NOTICE_MS = 1500;
   // File budgets are IDLE budgets, not deadlines: the clock restarts on every
@@ -891,7 +893,11 @@
 
     const subs = asSubs(ruling.redactValues, ruling.substitutions);
     const composer = el || findComposer();
-    const beforeEdit = readText(composer);
+    // The worker's REDACT_TEXT for this same scan usually lands first, so the
+    // box may already be cleaned. The original to offer back is then the text
+    // this gate scanned, not what is in the box now.
+    const inBox = readText(composer);
+    const beforeEdit = sameText(applySubs(text || '', subs), inBox) ? text : inBox;
     if (subs.length) await redactComposerWithRetry(subs);
 
     // ruling.replaced must be here too, or a 'replace' policy acts on the
@@ -1121,7 +1127,8 @@
       // put back a REMOVED value — its position is gone from the edited text.
       const target = applySubs(held.original, held.subs.filter((x) => !approved.has(x.value)));
       suppressInputUntil = Date.now() + SUPPRESS_INPUT_MS;
-      replaceAllText(el, target);
+      // Line by line first: rewriting the whole box loses the paragraphs.
+      if (!restoreLines(el, f) || !sameLetters(readText(el), target)) replaceAllText(el, target);
       suppressInputUntil = Date.now() + SUPPRESS_INPUT_MS;
       ok = readText(el).includes(f.value);
     } else if (f.with && now.includes(f.with)) {
@@ -1136,6 +1143,44 @@
       buffers.set(el, held.edited);
     }
     return ok;
+  }
+
+  // Put a removed value back by rewriting only the lines it was on. False when
+  // a line cannot be found as one text node (a plain field, a line holding only
+  // the value, or one the editor splits up); the caller rewrites the box then.
+  function restoreLines(el, f) {
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return false;
+    const before = held.subs.filter((x) => x.value === f.value || !approved.has(x.value));
+    const after = held.subs.filter((x) => !approved.has(x.value));
+    const norm = (t) => t.replace(/\u00a0/g, ' ').trimEnd();
+
+    const nodes = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) nodes.push(node);
+
+    // Two lines can look the same once edited, so match them in order.
+    const seen = new Map();
+    const edits = [];
+    for (const line of held.original.split('\n')) {
+      const edited = norm(applySubs(line, before));
+      const nth = seen.get(edited) || 0;
+      seen.set(edited, nth + 1);
+      if (!line.includes(f.value)) continue;
+      const hit = edited && nodes.filter((n) => norm(n.nodeValue || '') === edited)[nth];
+      if (!hit) return false;
+      edits.push([hit, applySubs(line, after)]);
+    }
+
+    for (const [hit, text] of edits) {
+      el.focus();
+      const range = document.createRange();
+      range.setStart(hit, 0);
+      range.setEnd(hit, hit.nodeValue.length);
+      selectRange(range);
+      document.execCommand('insertText', false, text);
+    }
+    return edits.length > 0;
   }
 
   // ---- the review card ----------------------------------------------------
@@ -2526,6 +2571,16 @@
 
   const containsAny = (text, subs) => subs.some((s) => text.includes(s.value));
 
+  // Deleting next to a space in a contenteditable turns that space into a
+  // non-breaking one, so an edited box never compares equal byte for byte.
+  function sameText(a, b) {
+    const norm = (t) => String(t || '').replace(/\u00a0/g, ' ').trimEnd();
+    return norm(a) === norm(b);
+  }
+
+  // Rich editors rebuild line breaks their own way, so compare what was typed.
+  const sameLetters = (a, b) => String(a || '').replace(/\s+/g, '') === String(b || '').replace(/\s+/g, '');
+
   // The paste path can produce a verdict before the text has landed in the DOM.
   async function redactComposerWithRetry(subs, maxAttempts = 5, delay = 250) {
     if (!subs.length) return 0;
@@ -2632,11 +2687,8 @@
       range.setStart(hit.node, hit.index);
       range.setEnd(hit.node, hit.index + value.length);
 
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-
       el.focus();
+      selectRange(range);
       if (!document.execCommand(swap ? 'insertText' : 'delete', false, swap)) {
         range.deleteContents();
         if (swap) range.insertNode(document.createTextNode(swap));
@@ -2644,6 +2696,16 @@
         return;
       }
     }
+  }
+
+  // ProseMirror (claude.ai) reads the selection on selectionchange, which the
+  // browser fires only after this script is done. Without telling it now, text
+  // that should replace a whole line or box is inserted at the old cursor.
+  function selectRange(range) {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
   }
 
   function findInTextNodes(root, value) {
@@ -2675,9 +2737,7 @@
       if (isField) { el.setSelectionRange(0, el.value.length); return; }
       const range = document.createRange();
       range.selectNodeContents(el);
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
+      selectRange(range);
     };
 
     const overwrite = () => {
@@ -2689,7 +2749,14 @@
     //    editor's state and undo stack in step.
     selectAll();
     overwrite();
-    if (changed()) return true;
+    if (sameLetters(readText(el), newText)) return true;
+    if (changed()) {
+      // It edited the box but did not replace it. Empty it, then insert.
+      selectAll();
+      document.execCommand('delete');
+      if (newText) document.execCommand('insertText', false, newText);
+      return true;
+    }
 
     // 2. Same, but let the browser build the selection. Model-backed editors
     //    (Lexical, Fluent) sometimes only sync their internal selection from
@@ -2936,6 +3003,7 @@
     probeStatus = status;
     updateBadge();
 
+    if (status === 'OK' || status === 'DISCOVERED') warmEngine();
     if (status === 'OK') {
       if (changed) info(`gate active on ${ADAPTER.label} (${location.hostname})`);
       return true;
@@ -2957,6 +3025,24 @@
     );
     return false;
   }
+
+  // Start the local host while the user is still reading or typing. It loads its
+  // models for seconds, and starting it on the first Enter made that prompt wait.
+  const WARM_EVERY_MS = 20 * 1000;
+  let policyLoaded = false;
+  let lastWarm = 0;
+
+  function warmEngine() {
+    if (!policyLoaded || !POLICY.get().enabled || document.hidden) return;
+    if (Date.now() - lastWarm < WARM_EVERY_MS) return;
+    lastWarm = Date.now();
+    try {
+      chrome.runtime.sendMessage({ type: 'AI_DLP_WARM' }, () => void chrome.runtime.lastError);
+    } catch (_) { /* the extension was reloaded under this page */ }
+  }
+
+  const composerFound = () => probeStatus === 'OK' || probeStatus === 'DISCOVERED';
+  document.addEventListener('visibilitychange', () => { if (composerFound()) warmEngine(); });
 
   function scheduleProbe() {
     if (probe()) return;
@@ -3027,6 +3113,8 @@
 
   POLICY.load().then(() => {
     if (globalThis.AIDLP_PANEL) globalThis.AIDLP_PANEL.mount();
+    policyLoaded = true;
+    if (composerFound()) warmEngine();
     log(`policy loaded — protection ${POLICY.get().enabled ? 'ON' : 'OFF'}`);
   });
 

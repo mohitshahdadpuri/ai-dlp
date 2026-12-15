@@ -515,6 +515,27 @@ function forward(sandbox, payload, tabId = 9) {
       `block=${blockOk} replace=${replaceOk} override=${overrideOk}`);
   }
 
+  // Opening a chat page starts the host, so its models load before the first
+  // prompt; that prompt then uses the same process.
+  {
+    const { sandbox, host } = load({}, { withBackground: true });
+    const warm = () => sandbox.__onMessage({ type: 'AI_DLP_WARM' }, { tab: { id: 9 } }, () => {});
+    warm(); warm();
+    await wait(20);
+    check('warm-up: a chat page starts one host and scans nothing',
+      host.seen.connects === 1 && host.seen.text.length === 0, JSON.stringify(host.seen));
+    const r = await forward(sandbox, { text: 'my PAN is ABCPD1234E' });
+    check('warm-up: the first prompt uses the host already started',
+      r.ok === true && host.seen.connects === 1, `connects=${host.seen.connects}`);
+  }
+  {
+    const { sandbox } = load({ notRegistered: true }, { withBackground: true });
+    sandbox.__onMessage({ type: 'AI_DLP_WARM' }, { tab: { id: 9 } }, () => {});
+    await wait(20);
+    const r = await forward(sandbox, { text: 'my PAN is ABCPD1234E' });
+    check('warm-up: a missing host is still a failed scan', r.ok === false, JSON.stringify(r));
+  }
+
   // The native scan timeout has to fire before the submit gate gives up, or a
   // wedged host is reported as a bare gate timeout instead of a failed scan.
   {
@@ -523,6 +544,13 @@ function forward(sandbox, payload, tabId = 9) {
     const gateMs = gate ? Number(gate[1]) * Number(gate[2]) : NaN;
     check('timeouts: native text scan gives up before the submit gate does',
       nativeMs > 0 && gateMs > 0 && nativeMs < gateMs, `native=${nativeMs} gate=${gateMs}`);
+    // A host that is still loading gets 12s for that plus the 5s scan limit.
+    const coldMs = Number((NATIVE_SRC.match(/const TEXT_COLD_TIMEOUT_MS = (\d+)/) || [])[1]);
+    const HOST_SRC = fs.readFileSync(path.join(ROOT, '../aidlp-sanitizer/src/detector.rs'), 'utf8');
+    const loadMs = 1000 * Number((HOST_SRC.match(/MODEL_LOAD_TIMEOUT: Duration = Duration::from_secs\((\d+)\)/) || [])[1]);
+    const nerMs = Number((HOST_SRC.match(/DEFAULT_NER_TIMEOUT_MS: u64 = (\d+)/) || [])[1]);
+    check('timeouts: a loading host reports its own failure before the extension gives up',
+      loadMs + nerMs < coldMs && coldMs < gateMs, `host=${loadMs}+${nerMs} native=${coldMs} gate=${gateMs}`);
     check('timeouts: native text scan outlasts the host LLM budget (4s) plus regex',
       nativeMs >= 5000, `native=${nativeMs}`);
   }

@@ -558,8 +558,8 @@ well below what's on screen means a wrapper was matched instead of the editor.
 | Constant | Default | Meaning |
 | --- | --- | --- |
 | `INPUT_DEBOUNCE_MS` | 1000 | Idle time before the rolling scan |
-| `SUBMIT_GATE_TIMEOUT_MS` | 10000 | How long a prompt may be held |
-| `PASTE_GATE_TIMEOUT_MS` | 15000 | How long a large paste may be held |
+| `SUBMIT_GATE_TIMEOUT_MS` | 22000 | How long a prompt may be held. Only a host that is still loading its models comes close |
+| `PASTE_GATE_TIMEOUT_MS` | 22000 | How long a large paste may be held |
 | `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Idle budget for a file: read + upload + check |
 | `UPLOAD_GATE_TIMEOUT_NATIVE_MS` | 120000 | The local engine rewrites the file rather than scoring it |
 | `MAX_FILE_BYTES` | 20 MB | What the extension sends on the **DLP server** path (the server accepts the same 20 MB). The local host advertises its own cap (500 MB by default, assumed until it reports one) |
@@ -621,7 +621,8 @@ policy decides.
 Images selected, dropped, or pasted on supported sites require the native host's
 `image_ocr_v1` capability, including when the file engine is set to API. In API
 mode the normalized, sanitized image then goes through the server's file-name
-check; the server does not scan its contents.
+check; the server does not scan its contents. If the server refuses the name or
+cannot be reached, the image is blocked.
 Install the updated host with `install/install-windows.ps1`; it copies the three
 bundled OCR model files alongside the executable. Restart the browser afterward.
 

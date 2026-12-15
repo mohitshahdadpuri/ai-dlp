@@ -260,6 +260,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   const tabId = sender.tab ? sender.tab.id : null;
 
+  // A chat page opened: start the local host so its models are loaded by the
+  // time the first prompt needs them.
+  if (msg.type === 'AI_DLP_WARM') {
+    const n = NATIVE();
+    if (n && typeof n.warmText === 'function') n.warmText();
+    return;
+  }
+
   if (msg.type === 'AI_DLP_COVERAGE') {
     coverageFor(msg.host).then(sendResponse);
     return true;
@@ -888,8 +896,12 @@ async function scanBlobWithSelectedEngine(blob, meta, tabId, onProgress) {
     if (!verdict.ok || !verdict.scanComplete || !verdict.sanitized) return fail(verdict.error || 'Image scan did not complete');
     if (engine !== 'native') {
       const clean = verdict.sanitized;
-      const av = await sendFile(new Blob([clean.bytes], {type:clean.mimeType}), {name:clean.name, mimeType:clean.mimeType, requireScan:true}, tabId);
-      if (!av.ok || av.danger) return fail('Image malware scan failed or blocked the upload');
+      // The host has already read and re-encoded the pixels. The server only
+      // checks the file name, so its "contents not scanned" is the expected
+      // answer here, not a failed scan. A refusal or no answer still blocks.
+      const check = await sendFile(new Blob([clean.bytes], {type:clean.mimeType}), {name:clean.name, mimeType:clean.mimeType, nameCheckOnly:true}, tabId);
+      if (check.danger) return fail('The DLP server does not allow this file type');
+      if (!check.ok) return fail('The DLP server could not check this image');
     }
     return verdict;
   }
@@ -937,14 +949,22 @@ async function sendFile(blob, meta, tabId) {
       throw new Error(`HTTP ${response.status}: ${result.message}`);
     }
 
+    // The caller scanned the contents on this machine and only needs the
+    // server's answer on the file name. Anything but an explicit yes fails.
+    if (fileData.nameCheckOnly) {
+      if (result.success !== true || result.danger) throw new Error('unexpected reply to the file name check');
+      console.log(`[AI-DLP:bg] file name allowed ("${fileData.name}")`);
+      return { ok: true, kind: 'file', engine: 'api', danger: false, name: fileData.name };
+    }
+
     // A 200 does NOT mean "clean" — it can mean "nothing checked the bytes"
-    // (no ClamAV on the server). Reporting that as clean silently disables the
+    // (the server only checks names). Reporting that as clean silently disables the
     // gate's onUnscannable policy, so surface it as a failed scan and let the
     // policy decide. `scanned` absent = an older server that always scanned.
     const scan = result.scan || {};
     const scanned = result.scanned !== undefined ? result.scanned : scan.scanned;
 
-    if (scanned === false || (fileData.requireScan && scanned !== true)) {
+    if (scanned === false) {
       const why = scan.reason || 'no scanner';
       console.warn(`[AI-DLP:bg] "${fileData.name}" was NOT scanned (${why})`);
       return {

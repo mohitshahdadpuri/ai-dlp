@@ -534,16 +534,21 @@
   // Requests are matched by id rather than serialised: each scan is one
   // message out and one message back, and the host answers them in order.
 
-  // Well inside the content script's 10s submit hold, so a wedged host is
+  // Well inside the content script's submit hold, so a wedged host is
   // reported as a failed scan (and failOpen decides) rather than as a gate
   // that simply timed out with no reason given. It must stay BELOW that hold.
   // The local LLM does not need more: the host caps its model call at
   // llm.timeoutMs (4s by default) and then answers from regex, so a scan
   // with the model stuck still comes back in about 4.1s.
   const TEXT_TIMEOUT_MS = 8000;
+  // Until a host process has answered once it may still be loading its models.
+  // It gives that its own budget (12s, then the 5s scan limit) and reports a
+  // failure itself, so wait long enough to hear it.
+  const TEXT_COLD_TIMEOUT_MS = 20000;
 
   let textPort = null;
   let textPortHost = null;
+  let textPortAnswered = false;
   let textSeq = 0;
   const textPending = new Map();   // id -> { resolve, reject, timer }
 
@@ -566,10 +571,12 @@
     const p = chrome.runtime.connectNative(hostName);
     textPort = p;
     textPortHost = hostName;
+    textPortAnswered = false;
 
     p.onMessage.addListener((m) => {
       if (!m || m.id === undefined || m.id === null) return;
       if (m.type === 'scan_text') {
+        if (textPort === p) textPortAnswered = true;
         if (Array.isArray(m.matches)) {
           for (const match of m.matches) {
             if (!match.source) match.source = 'regex';
@@ -604,6 +611,19 @@
   }
 
   /**
+   * Start the text host without scanning anything; it loads its models as it
+   * starts. Never throws: a host that cannot start is reported by the first
+   * real scan, which is the one that has to be held.
+   */
+  async function warmText() {
+    try {
+      ensureTextPort((await options()).hostName);
+    } catch (error) {
+      console.log(TAG, 'could not start the local host early —', describe(error));
+    }
+  }
+
+  /**
    * Scan one prompt on this machine.
    *
    * Resolves with the host's /api/text-shaped answer; rejects with a readable
@@ -625,10 +645,11 @@
         return reject(new Error(describe(error)));
       }
 
+      const limit = textPortAnswered ? TEXT_TIMEOUT_MS : TEXT_COLD_TIMEOUT_MS;
       const timer = setTimeout(() => {
         settleText(id, 'reject', new Error(
-          `the local host did not answer within ${TEXT_TIMEOUT_MS / 1000}s`));
-      }, TEXT_TIMEOUT_MS);
+          `the local host did not answer within ${limit / 1000}s`));
+      }, limit);
 
       textPending.set(id, {
         resolve,
@@ -1067,6 +1088,7 @@
     options,
     config,
     scanText,
+    warmText,
     scanBlob,
     sanitize,
     startJob,

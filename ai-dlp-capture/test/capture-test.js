@@ -42,6 +42,9 @@ function makeEnv({
   //   'controlled'    — ignores execCommand; only the native value setter works (React)
   //   'pasteOnly'     — model-backed editor (M365 Copilot's Fluent editor):
   //                     ignores execCommand and DOM writes, honours paste
+  //   'richText'      — ProseMirror (claude.ai): one text node per line, and a
+  //                     selection of a whole line or box is only noticed on
+  //                     selectionchange; inserting before that adds to the text
   editorQuirk = null,
   // Seed chrome.storage with a policy before content.js reads it.
   policy = null,
@@ -78,6 +81,7 @@ function makeEnv({
     streamed: [],          // {name, received} per completed file upload
     panelStatus: [],       // what the floating console was told, in order
     posted: [],          // history entries pushed to the backend
+    warms: 0,            // requests to start the local host early
     storage: Object.assign({}, storage || {}, policy ? { aidlp_policy: policy } : {}),
   };
 
@@ -118,6 +122,27 @@ function makeEnv({
   composer._quirk = editorQuirk;
   if (composerTag === 'TEXTAREA') defineSwallowing('value');
   else { defineSwallowing('innerText'); defineSwallowing('textContent'); }
+
+  const rich = editorQuirk === 'richText' ? { range: null, synced: false } : null;
+  if (rich) {
+    const setLines = (t) => { composer._lines = t.split('\n').map((v) => ({ nodeType: 3, nodeValue: v })); };
+    setLines(initialText.replace(/\n\n/g, '\n'));
+    for (const prop of ['innerText', 'textContent', '_text']) {
+      Object.defineProperty(composer, prop, {
+        configurable: true,
+        get() { return this._lines.map((n) => n.nodeValue).join('\n\n'); },
+        set(v) { setLines(v); },
+      });
+    }
+    rich.insert = (text) => {
+      const r = rich.range;
+      const wholeLine = r && r.node && r.a === 0 && r.b === r.node.nodeValue.length;
+      if (r && r.node && (rich.synced || !wholeLine || !text)) r.node.nodeValue = r.node.nodeValue.slice(0, r.a) + text + r.node.nodeValue.slice(r.b);
+      else if (rich.synced) setLines(text);
+      else composer._lines[composer._lines.length - 1].nodeValue += text;
+      rich.range = null; rich.synced = false;
+    };
+  }
 
   Object.assign(composer, {
     getAttribute: () => null,
@@ -193,9 +218,20 @@ function makeEnv({
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     getElementById: (id) => body.children.find((c) => c.id === id) || null,
     createElement: () => { state.createdElements++; return mkNode(); },
-    createRange: () => ({ setStart() {}, setEnd() {}, selectNodeContents() {}, deleteContents() {} }),
-    createTreeWalker: () => ({ nextNode: () => null }),
+    dispatchEvent(ev) { if (rich && ev.type === 'selectionchange') rich.synced = true; return true; },
+    createRange: () => ({
+      setStart(node, a) { this.node = node; this.a = a; }, setEnd(_n, b) { this.b = b; },
+      selectNodeContents() {}, deleteContents() {},
+    }),
+    createTreeWalker: () => {
+      const nodes = rich ? composer._lines.slice() : [];
+      return { nextNode: () => nodes.shift() || null };
+    },
     execCommand(cmd, _s, text) {
+      if (rich) {
+        if (cmd === 'delete' || cmd === 'insertText') rich.insert(cmd === 'delete' ? '' : text || '');
+        return true;
+      }
       const read = () => composer.tagName === 'TEXTAREA' ? composer.value : composer.innerText;
       const write = (v) => { if (composer.tagName === 'TEXTAREA') composer.value = v; else composer.innerText = v; };
 
@@ -321,6 +357,7 @@ function makeEnv({
             return;
           }
           if (msg && msg.type === 'AI_DLP_HISTORY_CLEAR') return;
+          if (msg && msg.type === 'AI_DLP_WARM') { state.warms++; return; }
 
           state.sent.push(msg && msg.payload);
           if (!cb) return;
@@ -390,7 +427,7 @@ function makeEnv({
 
   const win = {addEventListener: (type, fn) => document.addEventListener(type, fn)};
   win.top = isSubframe ? { other: true } : win;
-  win.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  win.getSelection = () => ({ removeAllRanges() {}, addRange(r) { if (rich) { rich.range = r; rich.synced = false; } } });
   sandbox.window = win;
   sandbox.globalThis = sandbox;
   sandbox.self = sandbox;
@@ -618,6 +655,19 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
     await wait(150);
     check('gate: a stale press does not swallow a later click', textScans(env.state).length === 2,
       `scans=${textScans(env.state).length}`);
+  }
+
+  {
+    const env = makeEnv({ initialText: '' });
+    await wait(50);
+    check('warm-up: opening a chat page starts the local host once', env.state.warms === 1, `warms=${env.state.warms}`);
+    check('warm-up: nothing is scanned for it', env.state.sent.length === 0);
+    const off = makeEnv({ initialText: '', policy: { enabled: false } });
+    await wait(50);
+    check('warm-up: not while protection is off', off.state.warms === 0, `warms=${off.state.warms}`);
+    const none = makeEnv({ initialText: '', noComposer: true });
+    await wait(50);
+    check('warm-up: not on a page without a message box', none.state.warms === 0, `warms=${none.state.warms}`);
   }
 
   {
@@ -2302,6 +2352,72 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       const item = ((lastSubmit(env) || {}).items || []).find((i) => i.overridden);
       check('override: the reason is recorded with the override',
         !!item && (item.reasons || []).includes('KYC form needs it'), JSON.stringify(item));
+    }
+
+    // Enter pressed straight after typing: the worker's REDACT_TEXT cleans the
+    // box before the gate has its verdict. Keep must still restore the original.
+    for (const [label, after] of [
+      ['as edited', (t) => t],
+      ['with the space turned into nbsp', (t) => t.replace(/ $/, '\u00a0')],
+    ]) {
+      const typed = 'my PAN is ABCPD1234E';
+      const env = makeEnv({
+        initialText: typed, respondDelay: 100,
+        verdict: textHit(m('PAN', 'ABCPD1234E', 'redact')),
+      });
+      await wait(30);
+      env.fire('keydown', { key: 'Enter' });
+      await wait(20);
+      for (const fn of env.state.runtimeListeners) {
+        fn({
+          action: 'REDACT_TEXT', event: 'submit', removedValues: ['ABCPD1234E'], replacements: [],
+          matches: [{ pattern: 'PAN', value: 'ABCPD1234E', action: 'redact', source: 'regex' }],
+        }, {}, () => {});
+      }
+      env.setText(after(env.getText()));
+      check(`override: the box is cleaned before the verdict (${label})`,
+        !env.getText().includes('ABCPD1234E'), JSON.stringify(env.getText()));
+      await wait(2000);
+      const res = env.sandbox.AIDLP_REVIEW.keep('ABCPD1234E', 'KYC form needs it');
+      check(`override: instant Enter still restores a kept original (${label})`,
+        res.ok && res.restored && env.getText() === typed,
+        `${JSON.stringify(res)} ${JSON.stringify(env.getText())}`);
+      check(`override: nothing was sent before the user kept it (${label})`, env.state.sendClicks === 0);
+    }
+
+    // claude.ai's editor: a kept value goes back on its own line, once, and the
+    // other lines are left alone, including when two lines look the same.
+    for (const [label, typed] of [
+      ['one line', 'my PAN is ABCPD1234E'],
+      ['several lines', 'first line\n\nmy PAN is ABCPD1234E for the form\n\nlast line'],
+      ['lines alike once edited', 'PAN \n\nPAN ABCPD1234E\n\nPAN '],
+      ['a line holding only the value', 'ABCPD1234E'],
+    ]) {
+      const env = makeEnv({
+        initialText: typed, editorQuirk: 'richText',
+        verdict: textHit(m('PAN', 'ABCPD1234E', 'redact')),
+      });
+      env.fire('keydown', { key: 'Enter' });
+      await wait(400);
+      const cleaned = env.getText();
+      const res = env.sandbox.AIDLP_REVIEW.keep('ABCPD1234E', 'KYC form needs it');
+      check(`override: a rich text editor gets the kept value back in place (${label})`,
+        !cleaned.includes('ABCPD1234E') && res.restored && env.getText() === typed,
+        `${JSON.stringify(cleaned)} -> ${JSON.stringify(env.getText())}`);
+    }
+
+    for (const typed of ['email Ravi Kumar the notes', 'to:\n\nRavi Kumar\n\nthanks']) {
+      const env = makeEnv({
+        initialText: typed, editorQuirk: 'richText',
+        verdict: textHit(m('PersonName', 'Ravi Kumar', 'replace', '[PERSONNAME_ab12cd]')),
+      });
+      env.fire('keydown', { key: 'Enter' });
+      await wait(400);
+      check('override: a rich text editor gets the placeholder in place of the name',
+        env.getText() === typed.replace('Ravi Kumar', '[PERSONNAME_ab12cd]'), JSON.stringify(env.getText()));
+      const res = env.sandbox.AIDLP_REVIEW.keep('Ravi Kumar');
+      check('override: ...and the kept name back in place of the placeholder',
+        res.restored && env.getText() === typed, JSON.stringify(env.getText()));
     }
 
     // never: a final policy cannot be overridden, and the card offers nothing.
