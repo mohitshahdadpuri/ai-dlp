@@ -20,7 +20,8 @@ When someone types, pastes, or attaches a file to an AI chatbot, this extension
 **notices, keeps a copy of what's in the message box, and sends it to a checking
 service** — the text when they hit send, the file the moment it's picked.
 
-It does not stop, change, or warn about anything. It only watches and reports.
+This first version did not stop, change, or warn about anything; it only
+watched and reported. The current extension does all three (see `README.md`).
 
 ---
 
@@ -37,8 +38,9 @@ Think of a company mailroom.
 They can't do each other's jobs: the observer isn't allowed to make outside
 network calls, and the courier can't see the page. So they pass notes.
 
-Crucially, **the courier never brings anything back**. Reading the lab's verdict
-is a future piece of work, so the note is one-way by design.
+In this first version **the courier never brought anything back**, so the note
+was one-way. Today the courier does bring the local host's verdict back, and
+the observer holds, cleans or warns about the message accordingly.
 
 ---
 
@@ -170,9 +172,9 @@ notice files and pass them on — no interference.
 **`collectFiles`** uses it to make sure one user action doesn't report the same
 file twice, since a single action can fire several events.
 
-**`processFile`** — reads the file and reports it. Files over 10 MB aren't read
-(too big to pass between the two halves of the extension); only their details go
-across. **`readAsBase64`** turns a file's contents into plain text, because plain
+**`processFile`** — reads the file and reports it. In this first version files
+over 10 MB weren't read and only their details went across; today files go to
+the local host up to its cap (500 MB by default). **`readAsBase64`** turns a file's contents into plain text, because plain
 text is the only thing that can travel between the observer and the courier.
 
 ### 5.8 The one-way note
@@ -251,13 +253,14 @@ because nothing is being blocked.
 - **Files chosen through newer browser APIs or cloud pickers** (Google Drive,
   OneDrive) are invisible to it — in the cloud-picker case the file never passes
   through the browser at all.
-- **Files over 10 MB** report their details only, not their contents.
+- **Files over the local host's cap** (500 MB by default) are not scanned; they
+  are handled as unscannable files (see `README.md`).
 - **Sealed-shut compartments** can't be searched, so the self-check may say
   `DEGRADED` even while typing and sending are still noticed correctly.
 - **It only covers web browsers.** Desktop apps, phone apps, and coding
   assistants are different channels entirely.
-- **It does not protect anything.** It watches and reports. Stopping, warning and
-  cleaning up are later pieces of work.
+- **This first version did not protect anything.** It watched and reported. The
+  current extension stops, warns and cleans up (see `README.md`).
 
 ---
 

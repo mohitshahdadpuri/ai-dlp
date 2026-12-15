@@ -52,7 +52,7 @@ const clean = (status) => [{ ok: true, kind: 'text', danger: false, matches: [],
       ok(`llm=${status}: flagged unavailable`, r.llmUnavailable === true);
       ok(`llm=${status}: blocked item names the AI policy`,
         r.blocked.length === 1 && r.blocked[0].policyId === 'pol-pii-personal' &&
-        /AI check unavailable/.test(r.blocked[0].category), JSON.stringify(r.blocked));
+        r.blocked[0].category === 'AI check unavailable', JSON.stringify(r.blocked));
     }
     for (const status of ['ok', 'disabled']) {
       const r = w.AIDLP_POLICY.evaluate(clean(status));
