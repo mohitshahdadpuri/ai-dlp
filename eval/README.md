@@ -20,6 +20,32 @@ For pre-M4 hosts, `--engine regex --baseline-regex` selects Tier 0 by disabling
 the LLM in the legacy engine. Scoring uses the shipped patterns and replace
 policies to expose returned entity values. Tier 2 still emits category warnings.
 
+## Person names in short prompts
+
+`run_names.py` checks how often the host finds a person name in a short chat
+prompt, and how often it reports one where there is none. It builds its
+synthetic prompts itself and needs the same models as `run_eval.py`.
+
+```sh
+python eval/run_names.py --show-errors
+python eval/run_names.py --split tune --exe path/to/AIDLPAssist.exe
+```
+
+Use `tune` to choose thresholds and report `holdout` separately. The splits
+share no names, lead-ins, sentences or clean prompts. The `qa` group is the
+108-prompt set from QA finding R-9. Results with `model_uint8.onnx` and the
+tiered engine, when the `person` threshold went from 0.27 to 0.17 with the
+role and digit rule:
+
+| Split | Names found, before | after | False alarms, before | after |
+|---|---:|---:|---:|---:|
+| tune | 205/328 (62.5%) | 297/328 (90.5%) | 3/73 (4.1%) | 7/73 (9.6%) |
+| of which `qa` | 65/108 (60.2%) | 103/108 (95.4%) | | |
+| holdout | 126/220 (57.3%) | 195/220 (88.6%) | 6/73 (8.2%) | 9/73 (12.3%) |
+
+The clean prompts are chosen to be hard (job titles, brands, places), so the
+false alarm rate on everyday prompts should be lower.
+
 ## Local MiniLM cache
 
 Set `FASTEMBED_CACHE_DIR` (preferred) or `HF_HOME` to the directory
