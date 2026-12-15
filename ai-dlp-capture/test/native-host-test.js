@@ -554,13 +554,29 @@ const asText = (bytes) => Buffer.from(Array.from(bytes || [])).toString('binary'
     const image = {imageProtection:true,scanComplete:true,outputName:'shot-sanitized.png',mimeType:'image/png'};
     const {sandbox} = load({capabilities:['image_ocr_v1'],image,result:'CLEAN'},{aidlp_scan_engine:'api'},{withBackground:true});
     let uploaded = null;
-    sandbox.fetch = async (url, options) => { uploaded = await options.body.get('file').text(); return {ok:true,json:async()=>({scanned:true})}; };
+    // What /api/file really answers: it checks the name and never the contents.
+    const reply = {success:true,danger:false,scanned:false,scan:{danger:false,scanned:false,reason:'no-content-scan'}};
+    sandbox.fetch = async (url, options) => { uploaded = await options.body.get('file').text(); return {ok:true,json:async()=>reply}; };
     const out = await openScanPort(sandbox).send('shot.jpg','SECRET');
-    check('image API: malware scanner receives sanitized bytes only',uploaded==='CLEAN');
-    check('image API: both scans required before release',out.some(m=>m.type==='verdict' && m.verdict.scanComplete));
-    sandbox.fetch = async () => ({ok:true,json:async()=>({})});
-    const incomplete = await openScanPort(sandbox).send('second.jpg','SECRET');
-    check('image API: HTTP success without completed malware scan blocks',incomplete.some(m=>m.type==='verdict' && !m.verdict.ok && m.verdict.forceBlock));
+    check('image API: the server receives sanitized bytes only',uploaded==='CLEAN');
+    check('image API: a locally scanned image is released when the server allows its name',
+      out.some(m=>m.type==='verdict' && m.verdict.ok && m.verdict.scanComplete), JSON.stringify(out));
+    const blocks = async (name, fetch) => {
+      sandbox.fetch = fetch;
+      const res = await openScanPort(sandbox).send(`${name}.jpg`,'SECRET');
+      check(`image API: ${name} blocks`,res.some(m=>m.type==='verdict' && !m.verdict.ok && m.verdict.forceBlock), JSON.stringify(res));
+    };
+    await blocks('a refused file type', async () => ({ok:false,status:400,json:async()=>({success:false,danger:true,message:'not allowed'})}));
+    await blocks('a danger flag on a 200', async () => ({ok:true,json:async()=>({...reply,danger:true})}));
+    await blocks('a server error', async () => ({ok:false,status:500,json:async()=>({success:false})}));
+    await blocks('an unrecognised reply', async () => ({ok:true,json:async()=>({})}));
+    await blocks('an unreachable server', async () => { throw new Error('offline'); });
+    // Only images are scanned on the device in API mode; anything else the
+    // server did not read is still reported as unscanned.
+    sandbox.fetch = async () => ({ok:true,json:async()=>reply});
+    const doc = await openScanPort(sandbox).send('notes.txt','SECRET');
+    check('file API: a name check alone still counts as unscanned',
+      doc.some(m=>m.type==='verdict' && !m.verdict.ok && m.verdict.unscanned), JSON.stringify(doc));
   }
   console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
   process.exit(failures ? 1 : 0);

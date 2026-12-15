@@ -16,7 +16,6 @@
     .\build-msi.ps1
     .\build-msi.ps1 -Version 0.2.0
     .\build-msi.ps1 -SkipBuild            # binary is already current
-    .\build-msi.ps1 -IncludeOcrModels     # +21 MB, only for the OCR subcommands
     .\build-msi.ps1 -WithoutNerModels # no Tier 1 GLiNER / Tier 2 MiniLM models (see below)
     # Recommended Tier 1 export is GLiNER Multi PII v1 (Apache-2.0).
     # https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629
@@ -29,6 +28,8 @@
     # blocks every prompt that an AI policy enforces. -WithoutNerModels is for
     # a regex-only host: set detector.engine to "regex" in its aidlp-host.json.
     # -IncludeNerModels is still accepted and does nothing (it is the default).
+    # The OCR models always ship: the host scans image uploads with them, and
+    # blocks every image without them. -IncludeOcrModels does nothing now.
 #>
 [CmdletBinding()]
 param(
@@ -36,9 +37,6 @@ param(
     [string]$Version = '0.1.0',
     [string]$Wix,
 
-    # The native-messaging host never runs OCR - it only rewrites text and
-    # office files - so the ONNX models are 21 MB of dead weight for the
-    # extension's use case. Pass this if the CLI subcommands matter too.
     [switch]$IncludeOcrModels,
     [switch]$IncludeNerModels,
     [switch]$WithoutNerModels,
@@ -136,15 +134,12 @@ foreach ($needed in @('patterns.json', 'aidlp-host.json')) {
 $payload = @()
 $payload += @(Get-ChildItem -LiteralPath $releaseDir -File -Filter '*.dll')
 
-if ($IncludeOcrModels) {
-    $models = Join-Path $crateRoot 'models'
-    if (Test-Path -LiteralPath $models) {
-        $payload += Get-ChildItem -LiteralPath $models -File
-    }
-    else {
-        Write-Warning "-IncludeOcrModels was passed but $models does not exist."
-    }
-}
+# Read from models\ beside the exe, whichever detector engine is configured.
+$ocrPayload = @('pp-ocrv5_mobile_det.onnx', 'pp-ocrv5_mobile_rec.onnx', 'ppocrv5_dict.txt' | ForEach-Object {
+    $file = Join-Path $crateRoot "models\$_"
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing OCR model: $file" }
+    Get-Item -LiteralPath $file
+})
 
 # The cached MiniLM snapshot (Tier 2 context model) that the default build also
 # bundles: refs\main plus snapshots\<revision>, the layout the host reads from
@@ -210,9 +205,11 @@ $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine('    <ComponentGroup Id="PayloadFiles" Directory="INSTALLFOLDER">')
 
 $i = 0
-foreach ($f in ($payload + $nerPayload)) {
+foreach ($f in ($payload + $ocrPayload + $nerPayload)) {
     $i++
-    $directory = if ($nerPayload -contains $f) { 'GlinerModelsDir' } else { 'INSTALLFOLDER' }
+    $directory = if ($nerPayload -contains $f) { 'GlinerModelsDir' }
+        elseif ($ocrPayload -contains $f) { 'HostModelsDir' }
+        else { 'INSTALLFOLDER' }
     # Deterministic ids so a rebuild does not churn the component table, and
     # safe ones: WiX ids may not contain dots or dashes.
     $id = 'Payload' + $i + '_' + ($f.Name -replace '[^A-Za-z0-9_]', '_')
@@ -258,13 +255,11 @@ if ($miniLm) {
 [void]$sb.AppendLine('</Wix>')
 [System.IO.File]::WriteAllText($payloadWxs, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 
-if (($payload.Count + $nerPayload.Count) -eq 0) {
-    Write-Host 'Payload: nothing beside the exe - the static link held.'
+if ($payload.Count -eq 0) {
+    Write-Host 'Payload: no DLLs beside the exe - the static link held.'
 }
-else {
-    Write-Host "Payload: $($payload.Count + $nerPayload.Count) extra file(s)"
-    foreach ($f in ($payload + $nerPayload)) { Write-Host "         $($f.Name)" }
-}
+Write-Host "Payload: $($payload.Count + $ocrPayload.Count + $nerPayload.Count) extra file(s)"
+foreach ($f in ($payload + $ocrPayload + $nerPayload)) { Write-Host "         $($f.Name)" }
 
 # ---------------------------------------------------------------------------
 # 3. the MSI

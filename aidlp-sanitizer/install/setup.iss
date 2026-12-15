@@ -61,6 +61,11 @@ Source: "{#DataDir}patterns.json"; DestDir: "{app}"; Flags: ignoreversion
 ; an upgrade that overwrote it would throw away whatever was tuned.
 Source: "{#DataDir}aidlp-host.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "host-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
+; Image uploads are scanned with these on every host, whichever detector or file
+; engine is configured. Without them every image is blocked.
+Source: "{#DataDir}models\pp-ocrv5_mobile_det.onnx"; DestDir: "{app}\models"; Flags: ignoreversion
+Source: "{#DataDir}models\pp-ocrv5_mobile_rec.onnx"; DestDir: "{app}\models"; Flags: ignoreversion
+Source: "{#DataDir}models\ppocrv5_dict.txt"; DestDir: "{app}\models"; Flags: ignoreversion
 #ifdef NerModelFile
 Source: "{#DataDir}models\gliner\{#NerModelFile}"; DestDir: "{app}\models\gliner"; Flags: ignoreversion
 Source: "{#DataDir}models\gliner\tokenizer.json"; DestDir: "{app}\models\gliner"; Flags: ignoreversion

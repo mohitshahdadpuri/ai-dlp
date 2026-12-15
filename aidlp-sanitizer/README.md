@@ -140,7 +140,6 @@ One file, no prerequisites, machine-wide. This is the one for GPO and Intune.
 cd install
 .\build-msi.ps1                         # static-CRT build, then WiX
 .\build-msi.ps1 -Version 0.2.0
-.\build-msi.ps1 -IncludeOcrModels       # +21 MB, CLI OCR only
 ```
 
 Needs [WiX v3](https://github.com/wixtoolset/wix3/releases) on the build
@@ -166,10 +165,8 @@ Three things are deliberate here:
   `fastembed` decides to emit is carried without anyone maintaining a list. A
   clean static build harvests nothing, and it says so.
 
-The ONNX models are **not** included by default. The native-messaging host only
-rewrites text and office files — it never runs OCR — so they are 21 MB of dead
-weight for the extension's use case. `-IncludeOcrModels` adds them if the CLI
-subcommands matter.
+The three OCR model files (21 MB) always ship, in `models\` beside the exe. The
+host scans image uploads with them, and blocks every image without them.
 
 ### Per user, no admin: the portable bundle
 
@@ -264,7 +261,8 @@ one while working on the host; use the packaged installer for anyone else.
 
 1. Build (above). Make sure your **`patterns.json` sits next to the exe**
    (`target\release\patterns.json`) — serve mode resolves it relative to the exe.
-   No OCR models are needed (sanitize is text/office only).
+   `install-windows.ps1` copies the OCR models image uploads need into
+   `target\release\models`.
 2. Load the extension: `chrome://extensions` → Developer mode → **Load unpacked**
    → select `extension/`. Copy the **extension ID**.
 3. Register the host:
@@ -517,8 +515,9 @@ reports `down`, not `disabled`. A prompt that NER does not finish within
 `detector.ner.maxInputChars` characters (default 20000) is not run through NER
 and also reports `timeout`. The extension blocks a prompt with either status
 whenever an active AI policy would have acted on it. The host loads the models
-on a background thread when it starts, so only prompts sent in the first few
-seconds wait for the load.
+on a background thread when it starts, and the extension starts it when a chat
+page opens. A prompt sent before the load finishes waits for it: `timeoutMs`
+counts from then on. A load that takes over 12 seconds also reports `timeout`.
 
 For Windows packages, provide the same files in the crate's `models/gliner`
 directory. `install/build-msi.ps1`, `install/build-portable.ps1` and

@@ -4325,7 +4325,8 @@ fn run_native_host() -> Result<()> {
     missing_models();
     // Load the local models now, off the message loop, so the first prompt
     // does not wait for a cold model load. A prompt that arrives before it
-    // finishes still gets a timeout, not an unscanned pass.
+    // finishes waits for it, and gets a timeout, not an unscanned pass, if the
+    // load takes longer than detector::MODEL_LOAD_TIMEOUT.
     if let Err(e) = std::thread::Builder::new()
         .name("aidlp-warm".into())
         .spawn(|| {

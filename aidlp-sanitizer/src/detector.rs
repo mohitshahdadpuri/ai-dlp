@@ -44,6 +44,10 @@ pub struct NerConfig {
 /// Default NER deadline. Below the extension's own 8 s scan budget, so the
 /// extension hears "timeout" from the host instead of giving up on it.
 pub const DEFAULT_NER_TIMEOUT_MS: u64 = 5000;
+/// How long a prompt may wait for a model that is still loading, on top of the
+/// NER deadline. Both together stay below the 20 s the extension gives a host
+/// that has not answered yet.
+pub const MODEL_LOAD_TIMEOUT: Duration = Duration::from_secs(12);
 /// Default NER input cap: five 4000-character chunks.
 pub const DEFAULT_NER_MAX_INPUT_CHARS: u64 = 20_000;
 
@@ -163,12 +167,14 @@ impl EntityDetector for LlmDetector {
 /// ONNX inference cannot be cancelled, so the work runs on a worker thread and
 /// the prompt waits for it only until the deadline. A prompt that outlives it
 /// is reported as `timeout`, which the extension treats as a failed AI check;
+/// the deadline starts once the model is loaded, and loading has its own.
 /// the worker finishes in the background. At most `MAX_IN_FLIGHT` workers run
 /// at once, so a wedged model cannot pile up threads: past that, prompts are
 /// reported as `timeout` straight away.
 pub struct BoundedDetector {
     inner: Arc<dyn EntityDetector>,
     timeout: Duration,
+    load_timeout: Duration,
     max_input_chars: usize,
     in_flight: Arc<AtomicUsize>,
 }
@@ -188,6 +194,7 @@ impl BoundedDetector {
         Self {
             inner,
             timeout: Duration::from_millis(timeout_ms.max(1)),
+            load_timeout: MODEL_LOAD_TIMEOUT,
             max_input_chars: usize::try_from(max_input_chars.max(1)).unwrap_or(usize::MAX),
             in_flight: Arc::new(AtomicUsize::new(0)),
         }
@@ -219,13 +226,22 @@ impl BoundedDetector {
         let guard = InFlight(Arc::clone(&self.in_flight));
         let inner = Arc::clone(&self.inner);
         let text = text.to_owned();
+        let (loaded_tx, loaded_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("aidlp-ner".into()).spawn(move || {
             let _guard = guard;
+            // Returns at once when the model is loaded (or known to be broken).
+            inner.warm();
+            let _ = loaded_tx.send(());
             let _ = tx.send(work(inner.as_ref(), &text));
         });
         if let Err(e) = spawned {
             return self.failed(LlmStatus::Down, started, format!("could not start NER: {e}"));
+        }
+        if let Err(mpsc::RecvTimeoutError::Timeout) = loaded_rx.recv_timeout(self.load_timeout) {
+            return self.failed(LlmStatus::Timeout, started, format!(
+                "the NER model was still loading after {} ms", self.load_timeout.as_millis()
+            ));
         }
         match rx.recv_timeout(self.timeout) {
             Ok(mut result) => {
@@ -625,6 +641,8 @@ mod tests {
     /// Stands in for a local model: optionally slow, as a cold load or a long
     /// prompt on a slow CPU is, and records what it was asked to scan.
     struct SlowDetector {
+        load: Duration,
+        loaded: std::sync::OnceLock<()>,
         delay: Duration,
         calls: Arc<std::sync::Mutex<Vec<usize>>>,
     }
@@ -632,6 +650,10 @@ mod tests {
     impl EntityDetector for SlowDetector {
         fn name(&self) -> &str {
             "slow"
+        }
+
+        fn warm(&self) {
+            self.loaded.get_or_init(|| std::thread::sleep(self.load));
         }
 
         fn detect(&self, text: &str, _: &[CustomLlmDetector]) -> LlmResult {
@@ -647,8 +669,47 @@ mod tests {
 
     fn bounded(delay_ms: u64, timeout_ms: u64, max_chars: u64) -> (BoundedDetector, Arc<std::sync::Mutex<Vec<usize>>>) {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let inner = SlowDetector { delay: Duration::from_millis(delay_ms), calls: Arc::clone(&calls) };
+        let inner = SlowDetector {
+            load: Duration::ZERO,
+            loaded: std::sync::OnceLock::new(),
+            delay: Duration::from_millis(delay_ms),
+            calls: Arc::clone(&calls),
+        };
         (BoundedDetector::new(Arc::new(inner), timeout_ms, max_chars), calls)
+    }
+
+    fn loading(load_ms: u64, delay_ms: u64, load_timeout_ms: u64) -> BoundedDetector {
+        let inner = SlowDetector {
+            load: Duration::from_millis(load_ms),
+            loaded: std::sync::OnceLock::new(),
+            delay: Duration::from_millis(delay_ms),
+            calls: Arc::default(),
+        };
+        BoundedDetector {
+            load_timeout: Duration::from_millis(load_timeout_ms),
+            ..BoundedDetector::new(Arc::new(inner), 200, 1000)
+        }
+    }
+
+    #[test]
+    fn model_loading_does_not_use_up_the_prompt_deadline() {
+        let detector = loading(600, 0, 10_000);
+        assert_eq!(detector.detect("Jane Smith", &[]).status, LlmStatus::Ok);
+        // The deadline still applies to the scan itself, loaded or not.
+        let slow = loading(600, 1500, 10_000).detect("Jane Smith", &[]);
+        assert_eq!(slow.status, LlmStatus::Timeout);
+        assert!(slow.error.as_deref().is_some_and(|e| e.contains("did not finish within 200 ms")));
+    }
+
+    #[test]
+    fn model_that_does_not_finish_loading_reports_timeout_not_clean() {
+        let detector = loading(1500, 0, 100);
+        let started = Instant::now();
+        let result = detector.detect("Jane Smith", &[]);
+        assert_eq!(result.status, LlmStatus::Timeout);
+        assert!(result.entities.is_empty());
+        assert!(result.error.as_deref().is_some_and(|e| e.contains("still loading after 100 ms")));
+        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
     }
 
     #[test]
@@ -661,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn cold_start_or_slow_prompt_reports_timeout_not_clean() {
+    fn slow_prompt_reports_timeout_not_clean() {
         let (detector, _) = bounded(1500, 100, 1000);
         let started = Instant::now();
         let result = detector.detect("Jane Smith lives at 12 Oak Street", &[]);

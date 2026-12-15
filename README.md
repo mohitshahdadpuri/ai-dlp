@@ -538,8 +538,8 @@ well below what's on screen means a wrapper was matched instead of the editor.
 | Constant | Default | Meaning |
 | --- | --- | --- |
 | `INPUT_DEBOUNCE_MS` | 1000 | Idle time before the rolling scan |
-| `SUBMIT_GATE_TIMEOUT_MS` | 10000 | How long a prompt may be held |
-| `PASTE_GATE_TIMEOUT_MS` | 15000 | How long a large paste may be held |
+| `SUBMIT_GATE_TIMEOUT_MS` | 22000 | How long a prompt may be held. Only a host that is still loading its models comes close |
+| `PASTE_GATE_TIMEOUT_MS` | 22000 | How long a large paste may be held |
 | `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Idle budget for a file: read + upload + check |
 | `UPLOAD_GATE_TIMEOUT_NATIVE_MS` | 120000 | The same for the local engine, which rewrites the file |
 | `MAX_FILE_BYTES` | 20 MB | What the extension sends on the server path (the server accepts the same 20 MB) |
