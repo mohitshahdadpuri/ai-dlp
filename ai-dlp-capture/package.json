@@ -10,7 +10,8 @@
     "build": "webpack --mode production",
     "build:dev": "webpack --mode development",
     "package": "npm run build && cd dist && zip -r ../ai-dlp-extension.zip . -x '*.map'",
-    "test:api": "node test/api-base-test.js"
+    "test:api": "node test/api-base-test.js",
+    "test:admin": "node test/admin-dashboard-test.js"
   },
   "license": "ISC",
   "devDependencies": {
