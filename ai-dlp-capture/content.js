@@ -81,6 +81,8 @@
   const REATTACH_CONFIRM_MS = 1500;
   const REATTACH_POLL_MS = 150;
   const SUPPRESS_INPUT_MS = 200;
+  // How often an open review checks that its prompt is still in the box.
+  const REVIEW_CHECK_MS = 300;
 
   // File bytes travel to the worker over a port, a slice at a time, so nothing
   // has to hold the whole file as one base64 string. 4 MB keeps each message
@@ -235,7 +237,7 @@
   // ---- user override (Option A) -------------------------------------------
   // Originals the user chose to keep, where the policy's `override` lets them.
   // Memory only: never written to storage or history, and cleared once the
-  // prompt they were approved for has been sent.
+  // prompt they were approved for has been sent or discarded (checkReview).
   const approved = new Map();     // value -> { category, reason, at }
   // The prompt the gate last held back for sensitive content, so the review
   // card can put an original back exactly where it was.
@@ -244,6 +246,9 @@
   //   subs     — the substitutions the gate applied
   //   findings — one per value: { value, with, category, action, override, kept }
   let held = null;
+  let reviewText = '';            // composer text when the review last checked it
+  let reviewPath = '';            // page the review belongs to
+  let reviewTimer = null;         // runs only while something is held or approved
   const recentFiles = new Map();  // fingerprint -> { ts, promise }
 
   // Which engine the background will use for files, and how big a file that
@@ -508,6 +513,7 @@
 
     keystrokes++;
     const text = syncBuffer(el);
+    checkReview();
     log(`typing → buffer ${text.length} chars`, truncate(text));
 
     // Scan on idle so the verdict is usually ready before the user presses
@@ -861,6 +867,10 @@
       text = currentText(el || findComposer());
     }
 
+    // An approval given for a prompt that has since been swapped for another
+    // one must not exempt this one, however quickly Enter followed.
+    checkReview();
+
     // The verdict for EXACTLY the text being sent: the rolling scan's if it
     // finished (instant send after a pause in typing), the rolling scan itself
     // if it is still running (no second request queued behind it), else a new
@@ -1071,13 +1081,76 @@
       }
     }
     const findings = [...byValue.values()];
-    held = findings.length ? { original, edited, subs: subs || [], findings } : null;
+    // Nothing in the box before the edit: the user cleared it during the scan.
+    held = findings.length && !isBlank(original) ? { original, edited, subs: subs || [], findings } : null;
+    trackReview(edited);
   }
 
   function clearOverrides() {
     approved.clear();
     held = null;
     hideReview();
+    stopReviewCheck();
+  }
+
+  // ---- a review lasts as long as its prompt ---------------------------------
+  // The card and the approvals are about ONE prompt, which can go away without
+  // being sent: deleted, replaced by another, or left behind on another page.
+  // Input events alone do not show that (claude.ai's editor handles Delete
+  // itself, and these sites change page without a reload), so the box is also
+  // checked on a timer while a review is open. When in doubt the review ends:
+  // the worst case is that the user is asked again.
+
+  const squash = (t) => String(t || '').replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, '');
+  const isBlank = (t) => !squash(t);
+
+  function trackReview(text) {
+    reviewText = text || '';
+    reviewPath = location.pathname;
+    if (!reviewTimer && (held || approved.size)) reviewTimer = setInterval(checkReview, REVIEW_CHECK_MS);
+  }
+
+  function stopReviewCheck() {
+    clearInterval(reviewTimer);
+    reviewTimer = null;
+    reviewText = '';
+  }
+
+  // True when one change took away most of the prompt: select all, then type or
+  // paste. Kept values are left out of the comparison, or a different prompt
+  // naming the same person would look like the old one.
+  function promptReplaced(before, after) {
+    const strip = (t) => squash([...approved.keys()].reduce((s, v) => s.split(v).join(''), t));
+    const a = strip(before);
+    const b = strip(after);
+    const max = Math.min(a.length, b.length);
+    let head = 0;
+    while (head < max && a[head] === b[head]) head++;
+    let tail = 0;
+    while (tail < max - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+    return (head + tail) * 2 < a.length;
+  }
+
+  function checkReview() {
+    if (!held && !approved.size) return stopReviewCheck();
+    if (Date.now() < suppressInputUntil) return;      // our own edit is settling
+
+    const el = findComposer();
+    if (!el || location.pathname !== reviewPath) return clearOverrides();
+    const now = readText(el);
+    if (now === reviewText) return;
+
+    if (isBlank(reviewText)) {
+      // We removed everything there was, and the user has started again. An
+      // approval still counts: they may be retyping the value they kept.
+      if (isBlank(now)) return;
+      held = null;
+      hideReview();
+    } else if (isBlank(now) || promptReplaced(reviewText, now)) {
+      log('  ↳ the reviewed prompt is gone — review closed');
+      return clearOverrides();
+    }
+    reviewText = now;
   }
 
   /**
@@ -1099,6 +1172,7 @@
     f.kept = true;
     f.reason = why || null;
     const restored = restoreOriginal(f);
+    trackReview(readText(findComposer()));
     log(`  ↳ user kept 1× ${f.category} (${f.override}${why ? ', with a reason' : ''}) — restored=${restored}`);
 
     // Another value may still be blocked outright; "press Enter" would be a lie.

@@ -274,7 +274,7 @@ function makeEnv({
   const sandbox = {
     console: { log() {}, error() {}, warn(...a) { state.warnings.push(a.join(' ')); } },
     document,
-    location: { hostname, href: `https://${hostname}/c/1` },
+    location: { hostname, pathname: '/c/1', href: `https://${hostname}/c/1` },
     navigator: {},
     NodeFilter: { SHOW_TEXT: 4 },
     // The local engine hands back a sanitized copy as base64; content.js
@@ -2418,6 +2418,122 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       const res = env.sandbox.AIDLP_REVIEW.keep('Ravi Kumar');
       check('override: ...and the kept name back in place of the placeholder',
         res.restored && env.getText() === typed, JSON.stringify(env.getText()));
+    }
+
+    // A review belongs to one prompt. When that prompt is deleted, replaced or
+    // left behind, the card and any approval go with it, unsent or not.
+    {
+      const NAME = 'Ravi Kumar';
+      const MASK = '[PERSONNAME_ab12cd]';
+      const named = textHit(m('PersonName', NAME, 'replace', MASK));
+      const clean = { ok: true, kind: 'text', danger: false };
+      const cardOpen = (env) => {
+        const card = env.sandbox.document.getElementById('__aidlp_review__');
+        return !!card && card.style.display === 'block';
+      };
+      const heldEnv = async (initialText, keep, hit = named, value = NAME) => {
+        const env = makeEnv({
+          initialText,
+          byKind: { text: { verdict: (p) => (p.text.includes(value) ? hit : clean), delay: 0 } },
+        });
+        env.fire('keydown', { key: 'Enter' });
+        await wait(300);
+        const opened = cardOpen(env);
+        if (keep) env.sandbox.AIDLP_REVIEW.keep(value, 'a test reason');
+        await wait(250);                               // past our own-edit window
+        return { env, R: env.sandbox.AIDLP_REVIEW, opened };
+      };
+      const ended = ({ env, R }) => !cardOpen(env) && !R.pending().length && !R.approvedCount();
+      const typed = 'email Ravi Kumar the notes';
+
+      // claude.ai's editor handles Delete itself, so the page may fire no input.
+      for (const fires of [true, false]) {
+        const t = await heldEnv(typed, true);
+        t.env.setText('\n');
+        if (fires) t.env.fire('input');
+        else await wait(400);
+        check(`review: deleting the prompt closes the card and drops approvals (input event: ${fires})`,
+          t.opened && ended(t), `opened=${t.opened} open=${cardOpen(t.env)} approvals=${t.R.approvedCount()}`);
+
+        t.env.setText('salary review for Ravi Kumar');
+        t.env.fire('input');
+        t.env.fire('keydown', { key: 'Enter' });
+        await wait(300);
+        check(`review: a kept name is masked again in the next prompt (input event: ${fires})`,
+          t.env.state.sendClicks === 0 && t.env.getText() === `salary review for ${MASK}`,
+          `clicks=${t.env.state.sendClicks} ${JSON.stringify(t.env.getText())}`);
+      }
+
+      // Select all, paste another prompt, Enter: the box is never empty, and no
+      // timer has had time to run.
+      {
+        const t = await heldEnv(typed, true);
+        t.env.setText('salary review for Ravi Kumar');
+        t.env.fire('keydown', { key: 'Enter' });
+        await wait(300);
+        check('review: an approval does not carry into a prompt pasted over the old one',
+          t.env.state.sendClicks === 0 && t.env.getText() === `salary review for ${MASK}`,
+          `clicks=${t.env.state.sendClicks} ${JSON.stringify(t.env.getText())}`);
+      }
+      {
+        const t = await heldEnv(typed, false);
+        t.env.setText('what is the capital of France');
+        t.env.fire('input');
+        check('review: the card closes when another prompt takes its place', t.opened && ended(t));
+      }
+
+      // The site changes page without a reload; the box and its text stay.
+      {
+        const t = await heldEnv(typed, true);
+        t.env.sandbox.location.pathname = '/projects';
+        await wait(400);
+        check('review: changing page closes the card and drops approvals', t.opened && ended(t));
+      }
+
+      // Editing the same prompt is not discarding it.
+      {
+        const t = await heldEnv(typed, false);
+        for (const text of [`please email ${MASK} the notes`, `please email ${MASK} the notes by Friday`]) {
+          t.env.setText(text);
+          t.env.fire('input');
+        }
+        await wait(400);
+        check('review: the card stays open while the same prompt is edited',
+          cardOpen(t.env) && t.R.pending().length === 1);
+        const res = t.R.keep(NAME, 'a test reason');
+        await wait(250);
+        check('review: ...and the original can still be put back',
+          res.restored && t.env.getText() === 'please email Ravi Kumar the notes by Friday',
+          JSON.stringify(t.env.getText()));
+        t.env.setText('please email Ravi Kumar the notes by Friday, thanks');
+        t.env.fire('input');
+        t.env.fire('keydown', { key: 'Enter' });
+        await wait(300);
+        check('review: ...and it is sent after another edit', t.env.state.sendClicks === 1,
+          `clicks=${t.env.state.sendClicks}`);
+      }
+
+      // Removing the only thing in the box empties it. That was our edit.
+      {
+        const pan = textHit(m('PAN', 'ABCPD1234E', 'redact'));
+        const t = await heldEnv('ABCPD1234E', false, pan, 'ABCPD1234E');
+        await wait(400);
+        check('review: a box our own edit emptied keeps its card',
+          cardOpen(t.env) && t.env.getText() === '', JSON.stringify(t.env.getText()));
+        t.env.setText('what is the capital of France');
+        t.env.fire('input');
+        check('review: ...until something else is typed', ended(t));
+      }
+
+      // Cleared while the scan was still running: there is nothing to review.
+      {
+        const env = makeEnv({ initialText: typed, respondDelay: 100, verdict: named });
+        env.fire('keydown', { key: 'Enter' });
+        env.setText('');
+        await wait(400);
+        check('review: no card for a prompt deleted during its scan',
+          !cardOpen(env) && !env.sandbox.AIDLP_REVIEW.pending().length && env.state.sendClicks === 0);
+      }
     }
 
     // never: a final policy cannot be overridden, and the card offers nothing.
