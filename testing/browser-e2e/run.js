@@ -11,9 +11,12 @@
  * ai-dlp-capture (pinned id, so the registered native host accepts it), and
  * drives a local HTTPS chat harness that the extension gates as a
  * policy-added site. Prompt scanning goes through the real native host; file
- * scanning through the real host and the real DLP server + ClamAV.
+ * scanning through the real host, and the server engine through the real DLP
+ * server (which checks file names only; it does not read file contents).
  *
- * Needs: the DLP server on :3000, clamd, and com.aidlp.regex_ocr registered.
+ * Needs: the DLP server on :3000 and com.aidlp.regex_ocr registered.
+ * Audit key: set AIDLP_E2E_AUDIT_KEY (or AIDLP_INGEST_TOKEN) to the server's
+ * AIDLP_INGEST_TOKEN to run AUD-04; without it AUD-04 fails and says why.
  * --pace <s>        every case stays on screen at least this many seconds
  *                   (default 3); the result is shown for the time left over
  * --type-delay <ms> delay between typed characters (default 35)
@@ -61,6 +64,9 @@ const HOST_LOG = process.env.AIDLP_E2E_HOST_LOG ||
 const LLM_HOST_LOG = process.env.AIDLP_E2E_LLM_HOST_LOG || HOST_LOG;
 const HOST_LOGS = [...new Set([HOST_LOG, LLM_HOST_LOG])];
 const SERVER = process.env.AIDLP_E2E_SERVER || 'http://localhost:3000';
+// The popup's "Audit key": must match the server's AIDLP_INGEST_TOKEN for the
+// extension's events to reach the server's audit log (AUD-04, PRIV-02).
+const AUDIT_KEY = process.env.AIDLP_E2E_AUDIT_KEY || process.env.AIDLP_INGEST_TOKEN || '';
 const LLM_HOST_NAME = process.env.AIDLP_E2E_HOST_NAME || 'com.aidlp.regex_ocr';
 const HOST_NAME = process.env.AIDLP_E2E_REGEX_HOST_NAME || LLM_HOST_NAME;
 const EXPECTED_ID = 'cmhgjnhpgnphoaocgmaknbbjmcehbjme';
@@ -251,7 +257,7 @@ const EXPECT = {
   'PRM-04': 'Pressing Enter again sends the cleaned prompt (no PAN).',
   'PRM-05': 'Email and mobile number are removed; the second Enter sends the cleaned text.',
   'PRM-06a': 'A card number is blocked: "Not sent". The card number must never appear in a sent message.',
-  'PRM-06b': 'README behaviour: a block leaves the text exactly as typed, for the user to fix by hand.',
+  'PRM-06b': 'A block leaves the text exactly as typed, for the user to fix by hand (K-9 fixed).',
   'PRM-07a': 'An Aadhaar number is blocked: "Not sent".',
   'PRM-07b': 'An IBAN is blocked: "Not sent".',
   'PRM-08': 'An IP address is only a warning: the prompt is sent unchanged.',
@@ -261,8 +267,8 @@ const EXPECT = {
   'PRM-12b': 'README behaviour: the click is held like Enter, so you review the cleaned prompt before it goes.',
   'PRM-13': 'A PAN pasted with Ctrl+V is removed from the box.',
   'PRM-14': 'Shift+Enter only adds a new line; nothing is gated or sent.',
-  'API-01': 'Server engine: a clean text file is scanned by ClamAV and appears in the attachment tray.',
-  'API-02': 'Server engine: a file with PII is attached unchanged (the server checks viruses, not PII).',
+  'API-01': 'Server engine: a clean text file passes the server\'s file-name check and appears in the attachment tray.',
+  'API-02': 'Server engine: a file with PII is attached unchanged (the server checks file names, not contents).',
   'API-03': 'installer.exe never reaches the page: "Upload blocked: … file type not allowed".',
   'API-04': 'cleanup.ps1 never reaches the page: blocked by file type.',
   'API-05': 'app-script.js is allowed: source files are fine to share.',
@@ -280,7 +286,8 @@ const EXPECT = {
   'POL-LLM-01': 'Admin logs in, uploads a custom Ollama restriction (ProjectCodename), and the local LLM masks "Project Orion" as [CODENAME_xxxxxx].',
   'FAIL-01': 'DLP server unreachable: prompts are still scanned on this machine, PAN still removed.',
   'FAIL-02': 'DLP server unreachable with the server engine: the file goes in unscanned (fail-open).',
-  'FAIL-04': 'Native host missing: the prompt is sent unscanned (fail-open) and is NOT sent to the server.',
+  'FAIL-04': 'Native host missing: the prompt is held ("Not sent — could not scan"), stays in the box, and is NOT sent to the server.',
+  'AUD-04': 'With the audit key set, the server\'s audit log receives the extension\'s events (categories and counts only).',
   'PRIV-04': 'No network request during the prompt cases carried any prompt text.',
   'PRIV-03': 'The extension\'s history stores categories and counts, never the matched values.',
   'PRIV-02': 'The server\'s history stores categories and counts, never the matched values.',
@@ -562,6 +569,7 @@ async function main() {
     if (!sw) throw new Error('extension did not start; stopping');
 
     await store({ aidlp_api_base: SERVER, aidlp_scan_engine: 'api', aidlp_native: NATIVE });
+    if (AUDIT_KEY) await store({ aidlp_ingest_token: AUDIT_KEY });
     await patchPolicy({ sites: [{ host: HARNESS_HOST, label: 'Test harness', composer: ['textarea#prompt'], sendButton: ['button#send'] }] });
     await waitFor(() => sw.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length > 0),
       10000, 'the harness site to be registered');
@@ -746,7 +754,7 @@ async function main() {
       return `${p} | after 2nd Enter: ${s.length ? `sent "${s[0].text}"` : 'still held'}`;
     });
 
-    await test('PRM-06b', 'documented: block leaves the text as typed for you to fix', async () => {
+    await test('PRM-06b', 'block leaves the text as typed for you to fix', async () => {
       await resetPage();
       await typePrompt(`card ${CARD} exp 12/29`);
       await pressEnter();
@@ -755,7 +763,7 @@ async function main() {
       // time: checking at 1 s passed one run and failed the next.
       await sleep(3000);
       const box = await composer();
-      expect(box.includes(CARD), `the extension removed the card from the box ("${box}"), so it behaves like redact; README says block leaves the text alone`);
+      expect(box.includes(CARD), `the extension removed the card from the box ("${box}"), so it behaves like redact; block must leave the text alone (K-9)`);
     });
 
     for (const [id, text, what, label] of [
@@ -863,12 +871,12 @@ async function main() {
     watchingPrompts = false;
 
     // ---------------------------------------------------- files: server engine
-    await section('Files — engine: DLP server (ClamAV)');
+    await section('Files — engine: DLP server (file names only)');
     await setEngine('api');
     await test('API-01', 'clean text file is scanned and attached', async () => {
       await resetPage(); await attachFile('clean-notes.txt'); await waitChip('clean-notes.txt');
     });
-    await test('API-02', 'file with PII is attached as-is (server checks viruses only)', async () => {
+    await test('API-02', 'file with PII is attached as-is (server checks names only)', async () => {
       await resetPage(); await attachFile('customer-pii.txt');
       const c = await waitChip('customer-pii.txt');
       expect(c.head.includes('ABCPE1234F'), 'the server engine changed the file');
@@ -1059,7 +1067,7 @@ async function main() {
     await setNative({ hostName: HOST_NAME });
 
     // ------------------------------------------------------- failure modes
-    await section('Failure modes (fail-open defaults)');
+    await section('Failure modes (fail closed for prompts)');
     await test('FAIL-01', 'DLP server unreachable → prompts are still scanned locally', async () => {
       await step('Popup setting: DLP server = http://127.0.0.1:3999 (nothing listens there)');
       await store({ aidlp_api_base: 'http://127.0.0.1:3999' });
@@ -1078,18 +1086,38 @@ async function main() {
       return lastPill();
     });
     await store({ aidlp_api_base: SERVER });
-    await test('FAIL-04', 'native host missing → prompt fails open (sent unscanned, not to the server)', async () => {
+    await test('FAIL-04', 'native host missing → prompt is held, not sent (fail closed)', async () => {
       await setNative({ hostName: 'com.aidlp.missing' });
       await openHarness(); await resetPage();
       watchingPrompts = true;
       await typePrompt('my PAN is ABCPE1234F please check');
       await pressEnter();
-      const s = await sentCount(1, 20000);
+      await waitPill(/Not sent — could not scan/, 20000);
+      await sleep(2000);
+      const s = await sent();
       watchingPrompts = false;
-      expect(s[0].text.includes('ABCPE1234F'), 'expected fail-open to send it as typed');
+      expect(s.length === 0, `a failed scan sent the prompt: ${JSON.stringify(s.map((m) => m.text))}`);
+      expect((await composer()).includes('ABCPE1234F'), 'the prompt should stay in the box as typed');
       return lastPill();
     });
     await setNative({});
+
+    // ------------------------------------------------------------ audit log
+    await section('Audit log');
+    await test('AUD-04', 'with the audit key set, events reach the server audit log', async () => {
+      expect(AUDIT_KEY, 'set AIDLP_E2E_AUDIT_KEY (or AIDLP_INGEST_TOKEN) to the server\'s AIDLP_INGEST_TOKEN to run this case');
+      const login = await fetch(`${SERVER}/api/admin/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: process.env.AIDLP_ADMIN_PASS || '' })
+      }).then((r) => r.json());
+      expect(login && login.token, `admin login failed: ${JSON.stringify(login)}`);
+      const h = await fetch(`${SERVER}/api/history?limit=500`, {
+        headers: { 'x-aidlp-admin-token': login.token }
+      }).then((r) => r.json());
+      const events = h.events || h.items || h.entries || [];
+      expect(h.total > 0 || events.length > 0, 'the server audit log is empty: is the audit key right?');
+      return `${h.total !== undefined ? h.total : events.length} events in the server audit log`;
+    });
 
     // ------------------------------------------------------------- privacy
     await section('Privacy');

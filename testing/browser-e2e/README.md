@@ -16,8 +16,12 @@ checks the replacement, LLM status, and source tag end to end.
 - A release build of `AIDLPAssist.exe` from this `main` checkout.
 
 No virus scanner is needed. The server-engine file cases (`API-01..05`) only
-use the server's file-name check; the server does not read file contents. Some
-case labels in `run.js` still say "ClamAV"; that wording is out of date.
+use the server's file-name check; the server does not read file contents.
+
+To run `AUD-04`, start the server with `AIDLP_INGEST_TOKEN` and set
+`AIDLP_E2E_AUDIT_KEY` to the same value (or run `run.js` with
+`AIDLP_INGEST_TOKEN` set); the run puts it in the extension as the popup's
+**Audit key**. `AIDLP_ADMIN_PASS` must also be set, for `AUD-04` and `PRIV-02`.
 
 `setup-native-hosts.ps1` stages two temporary native hosts and registers them
 for the pinned extension ID. The LLM-enabled host is used for `PRM-LLM-01`; the
@@ -49,8 +53,9 @@ toggles (POL-01/02) and admin checks sign in through `/api/admin/login`.
 
 The server only accepts audit events from browsers that send its ingest key
 (`AIDLP_INGEST_TOKEN` on the server, **Audit key** in the extension popup).
-The suite does not set an audit key in its throwaway profile, so the server's
-audit log receives no events during the run and `PRIV-02` checks an empty log.
+With an audit key set (above), the run's events reach the server's audit log:
+`AUD-04` checks that they arrive and `PRIV-02` checks they hold no matched
+values. Without one, the log stays empty and `PRIV-02` passes trivially.
 
 Then run from the repository root:
 
