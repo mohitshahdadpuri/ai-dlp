@@ -553,8 +553,9 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download('Qdr
 $env:FASTEMBED_CACHE_DIR = 'C:\models\minilm-cache'
 ```
 
-The tiered host reads these files locally and continues scanning with the
-available tiers if the cache is missing.
+The tiered host reads these files locally. If the cache is missing or cannot
+be loaded, the AI check counts as failed and, with the default `failOpen: false`,
+the prompt is held as `AI check unavailable` (as for a missing GLiNER model).
 
 Tier 2 reports categories and scores in `context.findings` and puts warnings in
 the existing `warnings` array. An explicit active category policy with an ID or name can block the content.
