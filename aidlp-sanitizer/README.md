@@ -509,6 +509,15 @@ v3 base exports and a uniform threshold of 0.5 for the v2.1 profile. Set
 `detector.ner.threshold` explicitly to use a uniform override with either
 profile. `detector.ner.maxChars` defaults to 4000 per chunk.
 
+For person names, the multilingual profile accepts scores from 0.17. The model
+scores names in short prompts such as "Draft a leave email to my manager Ravi
+Kumar" at about 0.1 to 0.27. Between 0.17 and 0.27 the host ignores a span
+that contains a digit or ends in an English job title or role ("Data Analyst",
+"my boss"). From 0.27 up it keeps every span. An explicit
+`detector.ner.threshold` turns this rule off. The cost is a few more false
+alarms, mostly on brands that look like names ("Morgan Stanley").
+`eval/run_names.py` measures both.
+
 The host fails closed when NER cannot answer. A missing or broken model
 reports `down`, not `disabled`. A prompt that NER does not finish within
 `detector.ner.timeoutMs` (default 5000) reports `timeout`. A prompt longer than

@@ -37,6 +37,11 @@ const MULTILINGUAL_PII_LABELS: &[(&str, &str)] = &[
     ("date", "DateOfBirth"),
 ];
 
+/// From this score up, the multilingual model's `person` spans are taken as they
+/// are. Names in short chat prompts ("email my manager Ravi Kumar") often score
+/// lower, so weaker spans count too, if they also pass `plausible_weak_name`.
+const CONFIDENT_PERSON: f64 = 0.27;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
     V21,
@@ -57,7 +62,7 @@ impl Profile {
         }
         match (self, label) {
             (Self::MultilingualPii, ("address", "Address")) => 0.19,
-            (Self::MultilingualPii, ("person", "PersonName")) => 0.27,
+            (Self::MultilingualPii, ("person", "PersonName")) => 0.17,
             (Self::MultilingualPii, ("date of birth", "DateOfBirth")) => 0.19,
             (Self::MultilingualPii, ("date", "DateOfBirth")) => 0.17,
             (Self::MultilingualPii, ("organization", "Organization")) => 0.55,
@@ -227,6 +232,11 @@ fn decode(
             if score >= thresholds[label]
                 && (labels[label] != ("date", "DateOfBirth")
                     || birth_date_context(&text[..words[start].start()]))
+                && (labels[label] != ("person", "PersonName")
+                    || profile != Profile::MultilingualPii
+                    || configured_threshold.is_some()
+                    || score >= CONFIDENT_PERSON
+                    || plausible_weak_name(&words[start..=end]))
             {
                 // Prefer a longer address when it scores close to a fragment.
                 let rank = if profile == Profile::MultilingualPii && labels[label].1 == "Address" {
@@ -250,6 +260,26 @@ fn decode(
     }
     let window_end = words.last().map_or(0, Match::end);
     merge_addresses(&text[..window_end], selected)
+}
+
+/// Whether a low-scoring `person` span can be a name. At these scores the model
+/// also returns job titles and roles ("Data Analyst", "my boss") and codes
+/// ("Flat 2", "demo4505@oksbi"). Only the last word is compared: a role before
+/// the name ("manager Ravi Kumar") must not hide the name.
+fn plausible_weak_name(words: &[Match<'_>]) -> bool {
+    const ROLES: &[&str] = &[
+        "accountant", "admin", "administrator", "agent", "analyst", "applicant", "assistant",
+        "associate", "boss", "branch", "candidate", "client", "colleague", "consultant",
+        "coordinator", "customer", "department", "designer", "developer", "director", "employee",
+        "engineer", "executive", "friend", "head", "intern", "job", "landlord", "lawyer", "lead",
+        "leader", "manager", "nurse", "office", "officer", "patient", "president", "professor",
+        "receptionist", "recruiter", "representative", "secretary", "specialist", "staff",
+        "student", "supervisor", "supplier", "support", "teacher", "team", "teammate",
+        "technician", "tenant", "trainer", "vendor",
+    ];
+    let has_digit = words.iter().any(|word| word.as_str().contains(char::is_numeric));
+    let last = words.last().map_or(String::new(), |word| word.as_str().to_lowercase());
+    !has_digit && !ROLES.contains(&last.as_str()) && !ROLES.contains(&last.trim_end_matches('s'))
 }
 
 fn birth_date_context(prefix: &str) -> bool {
@@ -855,6 +885,68 @@ mod tests {
         );
     }
 
+    /// Decode `text` as if the model gave each listed span this `person` score.
+    fn person_names(
+        text: &str,
+        scores: &[(&str, f64)],
+        profile: Profile,
+        configured: Option<f64>,
+    ) -> Vec<String> {
+        let tokens = words(text);
+        let width = 4;
+        let mut logits = vec![-10.0; tokens.len() * width];
+        for &(span, score) in scores {
+            let from = text.find(span).unwrap();
+            let start = tokens.iter().position(|word| word.start() == from).unwrap();
+            let end = tokens.iter().position(|word| word.end() == from + span.len()).unwrap();
+            logits[start * width + end - start] = (score / (1.0 - score)).ln() as f32;
+        }
+        decode(text, &tokens, &[("person", "PersonName")], width, &logits, profile, configured)
+            .into_iter()
+            .map(|entity| entity.value)
+            .collect()
+    }
+
+    #[test]
+    fn weak_person_scores_keep_names_and_drop_roles_and_codes() {
+        let multilingual = |text, scores: &[(&str, f64)]| {
+            person_names(text, scores, Profile::MultilingualPii, None)
+        };
+        // QA finding R-9: the model's own score for this name is about 0.25.
+        let prompt = "Draft a leave email to my manager Ravi Kumar";
+        assert_eq!(multilingual(prompt, &[("Ravi Kumar", 0.18)]), ["Ravi Kumar"]);
+        assert!(multilingual(prompt, &[("Ravi Kumar", 0.16)]).is_empty());
+        // A role before the name does not hide it, and a role on its own or
+        // after the name does not take the name's place.
+        assert_eq!(
+            multilingual(prompt, &[("my manager", 0.25), ("manager Ravi Kumar", 0.2)]),
+            ["manager Ravi Kumar"]
+        );
+        assert_eq!(
+            multilingual("Ask Ravi Kumar Manager", &[("Ravi Kumar Manager", 0.25), ("Ravi Kumar", 0.2)]),
+            ["Ravi Kumar"]
+        );
+        for (text, span) in [
+            ("Interview a Data Analyst", "Data Analyst"),
+            ("Notice to all Class Teachers", "Class Teachers"),
+            ("My Boss said yes", "My Boss"),
+            ("Send it to Flat 2 today", "Flat 2"),
+            ("Pay demo4505@oksbi now", "demo4505@oksbi"),
+        ] {
+            assert!(multilingual(text, &[(span, 0.26)]).is_empty(), "{text}");
+            // Anything the model is sure of is still reported.
+            assert_eq!(multilingual(text, &[(span, 0.28)]), [span], "{text}");
+        }
+    }
+
+    #[test]
+    fn weak_name_rules_apply_only_to_the_multilingual_defaults() {
+        let text = "Interview a Data Analyst";
+        let scores = [("Data Analyst", 0.2)];
+        assert_eq!(person_names(text, &scores, Profile::MultilingualPii, Some(0.1)), ["Data Analyst"]);
+        assert!(person_names(text, &scores, Profile::V21, None).is_empty());
+    }
+
     #[test]
     fn merges_address_fragments_with_locality_and_pin() {
         let text = "Flat 2, गुलमोहर भवन, Pune 411045; 14 Hill Road 12345.67";
@@ -1048,5 +1140,20 @@ mod tests {
             "{:?}",
             result.entities
         );
+        // QA finding R-9: names after a lead-in, in short prompts.
+        let names = |text: &str| -> Vec<String> {
+            let entities = detector.detect(text, &[]).entities.into_iter();
+            entities.filter(|entity| entity.kind == "PersonName").map(|entity| entity.value).collect()
+        };
+        for text in [
+            "Draft a leave email to my manager Ravi Kumar",
+            "our client Ravi Kumar approved the request yesterday",
+            "Write a message to the customer Ravi Kumar about the delay",
+        ] {
+            assert_eq!(names(text), ["Ravi Kumar"], "{text}");
+        }
+        for text in ["Draft a leave email to my manager", "Prepare interview questions for a Data Analyst"] {
+            assert!(names(text).is_empty(), "{text}");
+        }
     }
 }
