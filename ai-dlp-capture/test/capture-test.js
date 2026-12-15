@@ -65,6 +65,7 @@ function makeEnv({
   const listeners = {};
   const state = {
     sent: [],              // payloads passed to sendMessage
+    runtimeListeners: [],  // content.js's chrome.runtime.onMessage handlers
     prevented: 0,          // gate must cancel the page's event
     stopped: 0,
     sendClicks: 0,         // our replay clicking the page's send button
@@ -304,7 +305,7 @@ function makeEnv({
       },
       runtime: {
         lastError: null,
-        onMessage: { addListener() {} },
+        onMessage: { addListener(fn) { state.runtimeListeners.push(fn); } },
         sendMessage(msg, cb) {
           // Backend proxies: policies, history read, history write.
           if (msg && msg.type === 'AI_DLP_POLICIES') {
@@ -925,7 +926,7 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       onApi.fileInput.files = [mkFile('big.pdf', {size:1001*1024*1024,text:'x'})];
       onApi.fire('change', { target: onApi.fileInput, composedPath: () => [onApi.fileInput] });
       await wait(300);
-      check('cap: a file above the current 1000 MB limit is rejected',
+      check('cap: a file above the server limit is rejected',
         !onApi.state.streamed.length &&
         (onApi.state.posted.find((e) => e && e.event === 'upload') || {}).detail
           .includes('too large for the DLP server'),
@@ -945,8 +946,8 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
     }
 
     // Before the host has ever answered we do not know its cap. Guessing
-    // upwards buys a long hold that then fails; the server's limit is the safe
-    // assumption until it reports one.
+    // upwards buys a long hold that then fails; the host's default (500 MB) is
+    // assumed until it reports one.
     {
       const env = makeEnv({
         storage: { aidlp_scan_engine: 'native' },
@@ -959,6 +960,23 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       const entry = env.state.posted.find((e) => e && e.event === 'upload');
       check('cap: an unknown host cap falls back rather than guessing upwards',
         !env.state.streamed.length && entry && entry.detail.includes('cap not yet known'),
+        entry && entry.detail);
+    }
+
+    // The server accepts 20 MB, so the server path refuses anything larger
+    // up front instead of uploading it to be refused (K-2).
+    {
+      const env = makeEnv({
+        storage: { aidlp_scan_engine: 'api' },
+        byKind: { file: { verdict: sensitive('big.pdf'), delay: 20 } },
+      });
+      await wait(20);
+      env.fileInput.files = [mkFile('big.pdf', { size: 21 * 1024 * 1024, text: 'x' })];
+      env.fire('change', { target: env.fileInput, composedPath: () => [env.fileInput] });
+      await wait(300);
+      const entry = env.state.posted.find((e) => e && e.event === 'upload');
+      check('cap: the server path stops at the server\'s 20 MB',
+        !env.state.streamed.length && entry && /too large for the DLP server/.test(entry.detail || ''),
         entry && entry.detail);
     }
 
@@ -2164,6 +2182,47 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
       /reportOutOfBandEdit[\s\S]{0,2400}sent: false/.test(CONTENT_SRC));
   }
 
+  // ===== block leaves the prompt as typed (K-9) ============================
+  // The worker echoes every dangerous scan as REDACT_TEXT, and the host's
+  // removedValues include block values. Stripping them let a second Enter send
+  // the rest of a blocked prompt. Block holds; only redact values are removed.
+  {
+    const deliver = (env, msg) => new Promise((resolve) => {
+      const fns = env.state.runtimeListeners;
+      if (!fns.length) return resolve(null);
+      for (const fn of fns) fn(msg, {}, resolve);
+    });
+    const typed = 'card 4111 1111 1111 1111 exp 12/29 and PAN ABCPE1234F';
+    const env = makeEnv({ initialText: typed });
+    await wait(30);
+    const res = await deliver(env, {
+      action: 'REDACT_TEXT', event: 'input-idle',
+      removedValues: ['4111 1111 1111 1111', 'ABCPE1234F'], replacements: [],
+      matches: [
+        { pattern: 'Visa', value: '4111 1111 1111 1111', action: 'block', source: 'regex' },
+        { pattern: 'PAN', value: 'ABCPE1234F', action: 'redact', source: 'regex' },
+      ],
+    });
+    await wait(50);
+    check('K-9: the page listens for REDACT_TEXT', env.state.runtimeListeners.length > 0);
+    check('K-9: a block value stays in the composer',
+      env.getText().includes('4111 1111 1111 1111'), JSON.stringify(env.getText()));
+    check('K-9: a redact value in the same scan is still removed',
+      !env.getText().includes('ABCPE1234F'), JSON.stringify(env.getText()));
+    check('K-9: the handler answered', res && res.success === true, JSON.stringify(res));
+
+    const env2 = makeEnv({ initialText: 'card 4111 1111 1111 1111 exp 12/29' });
+    await wait(30);
+    await deliver(env2, {
+      action: 'REDACT_TEXT', event: 'submit',
+      removedValues: ['4111 1111 1111 1111'], replacements: [],
+      matches: [{ pattern: 'Visa', value: '4111 1111 1111 1111', action: 'block', source: 'regex' }],
+    });
+    await wait(50);
+    check('K-9: a block-only scan leaves the prompt exactly as typed',
+      env2.getText() === 'card 4111 1111 1111 1111 exp 12/29', JSON.stringify(env2.getText()));
+  }
+
   // ===== user override (Option A) =========================================
   // The admin sets per policy whether a user may keep a masked original
   // (never | justify | allow); the user decides per value on the review card.
@@ -2301,7 +2360,7 @@ const fileScans = (s) => s.sent.filter((p) => p && p.kind === 'file');
     // 800, not 400: the handler first returns early for a held paste's echo,
     // which pushed the filter past the old window without changing it.
     check('override: typing-scan edits skip approved values',
-      /REDACT_TEXT[\s\S]{0,800}filter\(\(x\) => !approved\.has\(x\.value\)\)/.test(CONTENT_SRC));
+      /REDACT_TEXT[\s\S]{0,1400}filter\(\(x\) => !approved\.has\(x\.value\)/.test(CONTENT_SRC));
     check('override: review-card events are ignored by every handler',
       (CONTENT_SRC.match(/if \(fromReview\(e\)\) return;/g) || []).length >= 5);
     check('override: the review card never uses innerHTML (Trusted Types)',

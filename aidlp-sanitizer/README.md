@@ -487,7 +487,8 @@ If anything misbehaves, paste the error and I'll adjust.
 ### Local GLiNER detection
 
 Set `detector.engine` to `"ner"` to use regex, checksums and local GLiNER.
-Set it to `"regex"` to run Tier 0 alone. Existing installs default to `"llm"`.
+Set it to `"regex"` to run Tier 0 alone. A config with no `detector.engine`
+(or an unknown value) uses `"tiered"`.
 `AIDLP_DETECTOR_ENGINE` overrides the configured engine.
 
 Use the [GLiNER Multi PII v1 export](https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629)
@@ -566,8 +567,9 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download('Qdr
 $env:FASTEMBED_CACHE_DIR = 'C:\models\minilm-cache'
 ```
 
-The tiered host reads these files locally and continues scanning with the
-available tiers if the cache is missing.
+The tiered host reads these files locally. If the cache is missing or cannot
+be loaded, the AI check counts as failed and, with the default `failOpen: false`,
+the prompt is held as `AI check unavailable` (as for a missing GLiNER model).
 
 Tier 2 reports categories and scores in `context.findings` and puts warnings in
 the existing `warnings` array. An explicit active category policy with an ID or name can block the content.

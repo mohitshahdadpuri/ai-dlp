@@ -70,12 +70,38 @@ function policyBlocks(id) {
 // dropped. The server does not keep or content-scan files: the local host
 // (aidlp-sanitizer) is the file scanner, and it never sends bytes off the
 // machine.
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
-        fileSize: 20 * 1024 * 1024
+        fileSize: MAX_UPLOAD_BYTES
     }
 });
+
+// multer reports an over-size upload as an error, which Express turned into a
+// bare 500. Answer 413 with a reason the extension can show instead (K-1). Like
+// any other upload the server did not check, it is never reported as clean.
+function uploadSingle(field) {
+    const handler = upload.single(field);
+    return (req, res, next) => handler(req, res, (err) => {
+        if (!err) return next();
+        if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+            const mb = MAX_UPLOAD_BYTES / (1024 * 1024);
+            return res.status(413).json({
+                success: false,
+                danger: false,
+                scanned: false,
+                reason: 'too-large',
+                message: `File is larger than the server's ${mb} MB limit`,
+                scan: { danger: false, scanned: false, reason: 'too-large' }
+            });
+        }
+        if (err instanceof multer.MulterError) {
+            return res.status(400).json({ success: false, reason: 'bad-upload', message: err.message });
+        }
+        return next(err);
+    });
+}
 
 // The server does no content scan, so this list is the only thing it checks
 // before an upload reaches the page. It can't stay a single case-sensitive
@@ -122,7 +148,7 @@ function blockedExtension(originalName) {
 // FILE API
 // --------------------------------------------------
 
-app.post('/api/file', upload.single('file'), (req, res) => {
+app.post('/api/file', uploadSingle('file'), (req, res) => {
     if (!req.file) {
         return res.status(400).json({ success: false, message: 'File is required' });
     }

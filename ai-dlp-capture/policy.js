@@ -799,7 +799,7 @@
       if (pol) {
         result.llmUnavailable = true;
         result.blocked.push({
-          category: 'AI check unavailable (LLM offline)', count: 1, action: 'block',
+          category: 'AI check unavailable', count: 1, action: 'block',
           policyId: pol.id || null, policyName: pol.name || null, source: 'llm'
         });
         result.send = false;

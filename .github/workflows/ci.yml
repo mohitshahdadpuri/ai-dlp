@@ -117,6 +117,20 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Host prompt scan, end to end
+        # Drives the built exe the way Chrome does (framed JSON over stdio)
+        # with the shipped patterns.json, and checks secrets, cards, IDs and
+        # that no prompt text reaches the host log. Regex engine: the AI models
+        # are not in the repo, so the tiered tiers would only report down.
+        shell: pwsh
+        env:
+          AIDLP_DETECTOR_ENGINE: regex
+        run: |
+          $exe = 'target/debug/AIDLPAssist.exe'
+          if (-not (Test-Path $exe)) { throw "no host build at $exe" }
+          Copy-Item patterns.json, aidlp-host.json target/debug/ -Force
+          node ../ai-dlp-capture/test/host-text-e2e.js $exe
+
       - name: Check for a single ONNX Runtime
         # Cargo fails this package specification if multiple ort versions resolve.
         run: cargo tree --locked -i ort
@@ -172,3 +186,11 @@ jobs:
         run: npm test
       - name: Panel UI suite
         run: npm run test:ui
+
+      # Starts the real policy server, so it needs the server's dependencies
+      # (not its Playwright browsers).
+      - name: Server dependencies for the admin console suite
+        working-directory: ai-dlp-server
+        run: npm ci --ignore-scripts
+      - name: Admin console suite
+        run: npm run test:admin

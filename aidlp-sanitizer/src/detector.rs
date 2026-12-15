@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
+    #[default]
     Tiered,
     Ner,
     Regex,
-    #[default]
     Llm,
 }
 
@@ -80,7 +80,7 @@ impl DetectorConfig {
             Some("llm") => Engine::Llm,
             None if file_engine.is_none() => Engine::default(),
             _ => {
-                hlog!(crate::LOG_WARN, "unknown detector engine; defaulting to llm");
+                hlog!(crate::LOG_WARN, "unknown detector engine; defaulting to tiered");
                 Engine::default()
             }
         };
@@ -427,11 +427,11 @@ mod tests {
     }
 
     #[test]
-    fn detector_config_defaults_to_llm() {
+    fn detector_config_defaults_to_tiered() {
         for file in [None, Some(&json!({})), Some(&json!({"engine": "unknown"})),
                      Some(&json!({"engine": 123}))] {
             let config = DetectorConfig::from_sources(file, |_| None);
-            assert_eq!(config.engine, Engine::Llm);
+            assert_eq!(config.engine, Engine::Tiered);
             assert_eq!(config.ner.model_dir, "models/gliner");
             assert_eq!(config.ner.threshold, None);
             assert_eq!(config.ner.max_chars, 4000);
@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn detector_engine_env_takes_precedence_case_insensitively() {
         let file = json!({"engine": "tiered"});
-        for (value, expected) in [(" NeR ", Engine::Ner), ("unknown", Engine::Llm)] {
+        for (value, expected) in [(" NeR ", Engine::Ner), ("unknown", Engine::Tiered)] {
             let config = DetectorConfig::from_sources(Some(&file), |key| {
                 (key == "AIDLP_DETECTOR_ENGINE").then(|| value.into())
             });

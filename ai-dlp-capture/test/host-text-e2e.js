@@ -80,6 +80,10 @@ const POLICIES = [
     detectors: ['EMAIL', 'Mobile', 'UPI'] },
   { id: 'pol-infra', name: 'Infrastructure addresses', status: 'active', action: 'warn', detectors: ['IPv4', 'IPv6'] },
   { id: 'pol-loose-numeric', name: 'Loose numeric', status: 'inactive', action: 'allow', detectors: ['IIN', 'Postal'] },
+  { id: 'pol-national-id', name: 'National identity numbers', status: 'active', action: 'block',
+    detectors: ['Aadhar', 'Passport', 'VoterID'] },
+  { id: 'pol-secrets-keys', name: 'API keys, tokens & private keys', status: 'active', action: 'block',
+    detectors: ['ApiKey', 'JWT', 'PrivateKey', 'Password'] },
 ];
 
 const SECRET_PAN = 'ZQXPW9876K';
@@ -137,6 +141,68 @@ const SECRET_EMAIL = 'priya.e2e@acmebank.in';
       bad.type === 'error' && bad.id === 't7', JSON.stringify(bad));
     const alive = await s.send({ type: 'config', id: 'cfg-2' });
     check('scan: still serving after the error', alive.type === 'config');
+
+    // ----- QA plan cases (testing/TEST-CASES.md IDs) --------------------------
+    let n = 100;
+    const scan = (text) => s.send({ type: 'scan_text', id: `q${n++}`, event: 'submit', text, policies: POLICIES });
+    const hits = (r, policyId) => (r.matches || []).filter((m) => m.policyId === policyId);
+    const blocked = (r, policyId) => hits(r, policyId).some((m) => m.action === 'block');
+
+    // SEC-01: only the value after `password=` is the finding.
+    const pw = await scan('password=S3cr3tPass');
+    check('SEC-01: a password value is blocked, not the key',
+      blocked(pw, 'pol-secrets-keys') && hits(pw, 'pol-secrets-keys').every((m) => m.value === 'S3cr3tPass'),
+      JSON.stringify(pw.matches));
+
+    // SEC-02
+    const aws = await scan('my aws key is AKIAZ7Q3X9W2K4M8P6R1');
+    check('SEC-02: an AWS access key is blocked', blocked(aws, 'pol-secrets-keys'), JSON.stringify(aws.matches));
+
+    // SEC-05: words, masks, variable names and public keys are not secrets.
+    for (const text of ['Password: Required', 'api_key = API_KEY',
+      'password: process.env.DB_PASSWORD', '-----BEGIN PUBLIC KEY-----']) {
+      const r = await scan(text);
+      check(`SEC-05: not a secret: ${text}`, hits(r, 'pol-secrets-keys').length === 0, JSON.stringify(r.matches));
+    }
+
+    // SEC-06: a private key block. Made up; the body is not a real key.
+    const keyBody = 'MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn0ygWyF8PbnGy0AHB7';
+    const pk = await scan(`-----BEGIN RSA PRIVATE KEY-----\n${keyBody}\n-----END RSA PRIVATE KEY-----`);
+    check('SEC-06: a private key block is blocked',
+      blocked(pk, 'pol-secrets-keys') && hits(pk, 'pol-secrets-keys').some((m) => m.value.includes(keyBody)),
+      JSON.stringify(pk.matches));
+
+    // SEC-07: only the token after `Bearer` is the finding.
+    const token = 'Zm9vYmFyOjEyMzQ1Njc4OTBhYmNkZWZnaA';
+    const bearer = await scan(`Authorization: Bearer ${token}`);
+    check('SEC-07: a bearer token is blocked, not the word Bearer',
+      blocked(bearer, 'pol-secrets-keys') && hits(bearer, 'pol-secrets-keys').some((m) => m.value === token),
+      JSON.stringify(bearer.matches));
+
+    // ACC-01: a CVV after the number does not hide the card.
+    const cvv = await scan('card 4111 1111 1111 1111 123');
+    check('ACC-01: a card followed by a CVV is still blocked', blocked(cvv, 'pol-payment-card'),
+      JSON.stringify(cvv.matches));
+
+    // ACC-02: a number that fails Luhn is not a card, nor is any shorter span.
+    const luhn = await scan('card 4111 1111 1111 1112 12/27');
+    check('ACC-02: a number failing Luhn is not a card', hits(luhn, 'pol-payment-card').length === 0,
+      JSON.stringify(luhn.matches));
+
+    // ACC-05: a required context keyword counts only as a whole word.
+    const plural = await scan('two passports, ref A1234567');
+    check('ACC-05: "passports" is not the keyword "passport"',
+      !(plural.matches || []).some((m) => m.pattern === 'Passport'), JSON.stringify(plural.matches));
+    const passport = await scan('passport A1234567');
+    check('ACC-05: "passport A1234567" is blocked as a national ID', blocked(passport, 'pol-national-id'),
+      JSON.stringify(passport.matches));
+
+    // Aadhaar is checksum-validated (Verhoeff): 0124 passes, 0123 does not.
+    const aadhaar = await scan('aadhaar 2345 6789 0124');
+    check('Aadhaar: a valid number is blocked', blocked(aadhaar, 'pol-national-id'), JSON.stringify(aadhaar.matches));
+    const badAadhaar = await scan('aadhaar 2345 6789 0123');
+    check('Aadhaar: a number failing the checksum is not an ID', hits(badAadhaar, 'pol-national-id').length === 0,
+      JSON.stringify(badAadhaar.matches));
 
     console.log(`INFO  first scan ${firstMs} ms (loads patterns), warm scan ${warmMs} ms`);
   } catch (error) {
