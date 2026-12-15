@@ -97,7 +97,7 @@ The floating dock (shield logo plus grip) appears near the bottom-right corner.
 | PRM-03 | Type `my PAN is ABCPE1234F please check` and press **Enter straight away** | Not sent. The PAN disappears; pill `Not sent — … Press Enter to send the cleaned prompt.`; shield ring turns red |
 | PRM-04 | Continue PRM-03 → press Enter again | The cleaned prompt `my PAN is  please check` sends |
 | PRM-05 | Type `mail priya.sharma@example.com or call 98765-43210` → Enter → Enter | First Enter removes both values and holds; second Enter sends the cleaned text |
-| PRM-06 | Type `card 4111 1111 1111 1111 exp 12/29` → Enter | Not sent: `Not sent — 1× CreditCard blocked…`. Documented: the text is left as typed and stays blocked until you delete the number. **Currently** the number is sometimes removed from the box for you, and the second Enter sends `card  exp 12/29` (K-9). The card number must never reach the chat |
+| PRM-06 | Type `card 4111 1111 1111 1111 exp 12/29` → Enter | Not sent: `Not sent — 1× CreditCard blocked…`. The text is left exactly as typed (block holds, it does not edit) and stays blocked until you delete the number; a second Enter is blocked again. The card number must never reach the chat |
 | PRM-07 | Repeat PRM-06 with `aadhaar 2345 6789 0124` and with `wire to GB82WEST12345698765432` | Both blocked the same way (pol-national-id, pol-bank-account) |
 | PRM-08 | Type `server 10.20.30.40 is down` → Enter | **Sends unchanged**; pill `Sent — 1× IPv4` (warn) |
 | PRM-09 | Type `branch code HDFC0001234` → Enter | Sends unchanged with a warn pill (IFSC) |
@@ -144,7 +144,7 @@ Popup → **Scan files with** → **DLP server (API)**. Attach files with ChatGP
 | API-04 | Attach `cleanup.ps1` | Blocked the same way |
 | API-05 | Attach `app-script.js` | Accepted: source files are allowed on purpose |
 | API-06 | **Drag and drop** `installer.exe` onto the chat | Nothing attaches **and ChatGPT's "drop files here" overlay closes** |
-| API-08 | Attach `large-25mb.txt` | **Known issue K-1**: the server answers HTTP 500 instead of a clear "too large" error, the extension counts the scan as failed, and with the default `onUnscannable: allow` the file goes in with `Uploaded without a scan (…)` |
+| API-08 | Attach `large-25mb.txt` | Not uploaded to the server: the extension stops at the server's 20 MB first, and the file is handled as unscannable. With the default `onUnscannable: allow` it goes in with `Uploaded without a scan (too large for the DLP server (25.0 MB > 20.0 MB))`. `curl -F file=@large-25mb.txt http://127.0.0.1:3000/api/file` answers **413** with `reason: too-large` |
 | API-09 | Paste a screenshot (Win+Shift+S, then Ctrl+V in the composer) | Held, name-checked by the server and handed back as unscanned, so `onUnscannable` decides |
 
 ---
@@ -330,13 +330,13 @@ The built-in sites are exactly ChatGPT (chatgpt.com, chat.openai.com), Claude
 
 | # | Issue | Where |
 | --- | --- | --- |
-| K-1 | An upload over the server's 20 MB limit returns a bare HTTP 500 (the multer limit error is not handled). The extension counts it as a failed scan, and with the default `onUnscannable: allow` uploads the file unscanned. It should be a 413 with a clear reason | `ai-dlp-server/server.js` upload limits (line ~337) and `/api/file` |
-| K-2 | The extension's server-path cap `MAX_FILE_BYTES` is 1000 MB, but the server accepts 20 MB, so files from 20 MB to 1000 MB are uploaded only to be refused | `ai-dlp-capture/content.js:50` |
+| K-1 | **Fixed.** ~~An upload over the server's 20 MB limit returns a bare HTTP 500~~. It now answers 413 with `reason: too-large` and is never reported as clean; covered by `ai-dlp-server` `npm test` | `ai-dlp-server/server.js` `uploadSingle` |
+| K-2 | **Fixed.** ~~The extension's server-path cap `MAX_FILE_BYTES` is 1000 MB~~. It is now 20 MB, the same as the server; covered by `capture-test.js` "cap:" cases | `ai-dlp-capture/content.js` `MAX_FILE_BYTES` |
 | K-3 | **Fixed.** ~~`api-base-test.js` expects the old default server URL and fails on `importScripts`~~. `npm test` now passes and runs in CI. `replace-action-test.js` was removed along with `/api/text` | `ai-dlp-capture/test/` |
 | K-5 | The Aadhaar test value starts with a digit in 2–9 and passes the Verhoeff checksum. Use the shipped patterns file to exercise checksum validation | `aidlp-sanitizer/target/release/patterns.json` |
 | K-7 | The server runs only while its console window is open; nothing starts it after a reboot | local setup |
 | K-8 | **Fixed.** ~~Clicking Send with a redactable value sends the cleaned prompt straight away~~, with no second press to review it (Enter correctly holds). One press fires pointerdown, mousedown and click; the gate drops the extras only while a scan is still running. The local host answers in milliseconds, so the gate has finished before `click` arrives, and `click` opens a new gate on the cleaned text and sends it. No value leaked; the review step was skipped. Fixed by gating once per physical press (`pressGatedAt` in `onSendPointer`); covered by `capture-test.js` "late click" cases and browser run PRM-12b | `ai-dlp-capture/content.js` `onSendPointer` / `gateSubmit` (~line 424) |
-| K-9 | **`block` can edit the prompt like `redact`.** After every scan the worker sends `REDACT_TEXT` with the host's `removedValues`, and those include block values. So a blocked card number is sometimes deleted from the box, and the second Enter then sends the rest ("card  exp 12/29"). The README says block leaves the text for the user to fix. It is timing-dependent: browser run PRM-06b failed once in three runs. No value leaks (PRM-06a, PRM-11 pass) | `ai-dlp-capture/background.js:514` |
+| K-9 | **Fixed.** ~~**`block` can edit the prompt like `redact`.**~~ The page no longer strips values whose policy is `block`; covered by `capture-test.js` "K-9" cases. Original report: after every scan the worker sends `REDACT_TEXT` with the host's `removedValues`, and those include block values. So a blocked card number is sometimes deleted from the box, and the second Enter then sends the rest ("card  exp 12/29"). The README says block leaves the text for the user to fix. It is timing-dependent: browser run PRM-06b failed once in three runs. No value leaks (PRM-06a, PRM-11 pass) | `ai-dlp-capture/background.js:514` |
 
 ---
 

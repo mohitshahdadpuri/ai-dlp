@@ -474,7 +474,8 @@ If anything misbehaves, paste the error and I'll adjust.
 ### Local GLiNER detection
 
 Set `detector.engine` to `"ner"` to use regex, checksums and local GLiNER.
-Set it to `"regex"` to run Tier 0 alone. Existing installs default to `"llm"`.
+Set it to `"regex"` to run Tier 0 alone. A config with no `detector.engine`
+(or an unknown value) uses `"tiered"`.
 `AIDLP_DETECTOR_ENGINE` overrides the configured engine.
 
 Use the [GLiNER Multi PII v1 export](https://huggingface.co/onnx-community/gliner_multi_pii-v1/tree/2e0397a7e8a250d76c37122232b3cbde42c8d629)

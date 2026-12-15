@@ -342,9 +342,9 @@ ahead with the cleaned copy in place of the original.
 
 **Size limits are per engine.** The server receives the whole upload in memory
 and accepts up to 20 MB. The extension's own cap for the server path,
-`MAX_FILE_BYTES`, is 1000 MB, so a file between 20 MB and 1000 MB is sent and
-then refused with an HTTP 500, which the extension counts as a failed scan
-(known issues K-1 and K-2 in `testing/TEST-CASES.md`). The local host writes straight to a temp file and advertises its own cap (500 MB
+`MAX_FILE_BYTES`, is the same 20 MB, so a larger file is not uploaded; it is
+handled as unscannable (`too large for the DLP server`). The server answers 413
+`too-large` if a larger upload reaches it anyway. The local host writes straight to a temp file and advertises its own cap (500 MB
 by default, `maxSizeMb` in `aidlp-host.json`); the worker mirrors that figure
 into storage so the gate knows it before reading a byte. Applying the server's
 limit to the local engine is what used to turn an ordinary document into
@@ -562,7 +562,7 @@ well below what's on screen means a wrapper was matched instead of the editor.
 | `PASTE_GATE_TIMEOUT_MS` | 15000 | How long a large paste may be held |
 | `UPLOAD_GATE_TIMEOUT_MS` | 30000 | Idle budget for a file: read + upload + check |
 | `UPLOAD_GATE_TIMEOUT_NATIVE_MS` | 120000 | The local engine rewrites the file rather than scoring it |
-| `MAX_FILE_BYTES` | 1000 MB | What the extension sends on the **DLP server** path (the server itself accepts 20 MB). The local host advertises its own cap |
+| `MAX_FILE_BYTES` | 20 MB | What the extension sends on the **DLP server** path (the server accepts the same 20 MB). The local host advertises its own cap (500 MB by default, assumed until it reports one) |
 | `TRANSFER_CHUNK` | 4 MB | Slice size for the file-scan port, both directions |
 | `VERDICT_TTL_MS` | 30000 | How long a typing verdict is reused |
 | `SHOW_STATUS_UI` | `true` | The spinner / blocked pill |
