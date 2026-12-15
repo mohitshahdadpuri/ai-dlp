@@ -29,6 +29,7 @@ aidlp-sanitizer/
 │   ├── setup.iss                 # Inno Setup script -> AIDLP-Host-Setup-<ver>.exe
 │   ├── build-installer.ps1       # cargo build --release + ISCC, in that order
 │   ├── host-setup.ps1            # writes the manifest and verifies the host
+│   ├── check-package.ps1         # checks a bundle or install has every model and the AI check runs
 │   ├── install-windows.ps1       # dev shortcut: registers the build tree in place
 │   └── install-unix.sh
 └── README.md
@@ -198,6 +199,17 @@ cd install
 
 Needs [Inno Setup 6](https://jrsoftware.org/isdl.php) on the build machine —
 nothing on the target machine. The result lands in `aidlp-sanitizer/dist/`.
+
+Before handing a build to a PC, check it: point `install\check-package.ps1` at
+the portable folder or at an installed copy (`"$env:LOCALAPPDATA\AI DLP\Host"`).
+It lists every file the configured engine needs (OCR models, GLiNER, the MiniLM
+snapshot), then starts the exe and runs one prompt scan, and fails unless the AI
+check reports `ok`.
+
+```powershell
+.\check-package.ps1 -Path ..\dist\AIDLPAssist-native-host-win-x64
+.\check-package.ps1 -Path "$env:LOCALAPPDATA\AI DLP\Host"
+```
 The script finds `ISCC.exe` under Program Files, under
 `%LOCALAPPDATA%\Programs\Inno Setup 6` (where `winget install
 JRSoftware.InnoSetup` puts a per-user install), or on `PATH`; `-Iscc <path>`
