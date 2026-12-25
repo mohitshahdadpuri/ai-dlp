@@ -60,33 +60,155 @@ fn paint(img: &mut RgbImage, rect: (u32, u32, u32, u32)) {
     }
 }
 
-pub fn sanitize(
-    input: &Path,
-    output: &Path,
-    name: &str,
-    policies: Option<&Value>,
-    patterns: &Path,
-) -> Result<(crate::SanitizeOutcome, Option<Value>)> {
-    if fs::metadata(input)?.len() > MAX_BYTES as u64 {
-        bail!("image exceeds 20 MiB limit");
+fn check_png_static(bytes: &[u8]) -> Result<()> {
+    let mut at = 8usize;
+    while at + 12 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        if &bytes[at + 4..at + 8] == b"acTL" {
+            bail!("animated images are unsupported");
+        }
+        at = at.checked_add(len + 12).context("invalid PNG chunk")?;
     }
-    let bytes = fs::read(input)?;
-    let format = image::guess_format(&bytes).context("unsupported image encoding")?;
-    if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
-        bail!("only static PNG and JPEG images are supported");
+    Ok(())
+}
+
+fn check_webp_static(bytes: &[u8]) -> Result<()> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        bail!("invalid WebP header");
     }
-    // Reject APNG rather than inspecting only its first frame.
-    if format == ImageFormat::Png {
-        let mut at = 8usize;
-        while at + 12 <= bytes.len() {
-            let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-            if &bytes[at + 4..at + 8] == b"acTL" {
-                bail!("animated images are unsupported");
+    let mut at = 12usize;
+    while at < bytes.len() {
+        if at + 8 > bytes.len() {
+            bail!("truncated WebP chunk header");
+        }
+        let fourcc = &bytes[at..at + 4];
+        let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        let payload_start = at.checked_add(8).context("WebP offset overflow")?;
+        let payload_end = payload_start.checked_add(len).context("WebP chunk overflow")?;
+        if payload_end > bytes.len() {
+            bail!("truncated WebP chunk payload");
+        }
+        if fourcc == b"VP8X" {
+            if len < 1 {
+                bail!("invalid WebP VP8X chunk");
             }
-            at = at.checked_add(len + 12).context("invalid PNG chunk")?;
+            if (bytes[payload_start] & 0x02) != 0 {
+                bail!("animated WebP images are unsupported");
+            }
+        } else if matches!(fourcc, b"ANIM" | b"ANMF") {
+            bail!("animated WebP images are unsupported");
+        }
+        let padded = len.checked_add(len & 1).context("WebP padding overflow")?;
+        at = payload_start.checked_add(padded).context("WebP next chunk overflow")?;
+    }
+    let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+        .context("failed to inspect WebP image")?;
+    if decoder.has_animation() {
+        bail!("animated WebP images are unsupported");
+    }
+    Ok(())
+}
+
+fn check_gif_static(bytes: &[u8]) -> Result<()> {
+    use image::AnimationDecoder;
+    let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+        .context("failed to inspect GIF image")?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w as u64 * h as u64 > MAX_PIXELS || w > 10000 || h > 10000 {
+        bail!("image dimensions exceed OCR limits");
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(10_000);
+    limits.max_image_height = Some(10_000);
+    limits.max_alloc = Some(MAX_PIXELS * 8);
+    decoder
+        .set_limits(limits)
+        .context("GIF image exceeds decoding limits")?;
+    let mut frames = decoder.into_frames();
+    match frames.next() {
+        Some(Ok(_)) => {}
+        Some(Err(e)) => return Err(e).context("failed to decode GIF frame"),
+        None => bail!("GIF image contains no frames"),
+    }
+    if frames.next().is_some() {
+        bail!("animated GIF images are unsupported");
+    }
+    Ok(())
+}
+
+fn check_tiff_single_page(bytes: &[u8]) -> Result<()> {
+    if bytes.len() < 8 {
+        bail!("invalid TIFF header");
+    }
+    let le = match &bytes[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => bail!("invalid TIFF byte order"),
+    };
+    let read_u16 = |off: usize| -> Result<u16> {
+        let slice = bytes.get(off..off + 2).context("truncated TIFF u16")?;
+        let arr: [u8; 2] = slice.try_into().unwrap();
+        Ok(if le { u16::from_le_bytes(arr) } else { u16::from_be_bytes(arr) })
+    };
+    let read_u32 = |off: usize| -> Result<u32> {
+        let slice = bytes.get(off..off + 4).context("truncated TIFF u32")?;
+        let arr: [u8; 4] = slice.try_into().unwrap();
+        Ok(if le { u32::from_le_bytes(arr) } else { u32::from_be_bytes(arr) })
+    };
+    match read_u16(2)? {
+        42 => {}
+        43 => bail!("BigTIFF images are unsupported"),
+        _ => bail!("invalid TIFF magic number"),
+    }
+    let ifd_offset = read_u32(4)? as usize;
+    if ifd_offset == 0 {
+        bail!("TIFF image contains no IFD");
+    }
+    let entry_count = read_u16(ifd_offset)? as usize;
+    let entries_start = ifd_offset.checked_add(2).context("TIFF IFD overflow")?;
+    let entries_len = entry_count.checked_mul(12).context("TIFF IFD entry overflow")?;
+    let next_ifd_ptr = entries_start
+        .checked_add(entries_len)
+        .context("TIFF IFD table overflow")?;
+    if next_ifd_ptr.checked_add(4).context("TIFF IFD tail overflow")? > bytes.len() {
+        bail!("truncated TIFF IFD table");
+    }
+    for i in 0..entry_count {
+        let tag = read_u16(entries_start + i * 12)?;
+        // SubIFDs (0x014A) can embed extra pages/images invisible to single-page decoders.
+        if tag == 0x014A {
+            bail!("TIFF images with SubIFDs are unsupported");
         }
     }
-    let mut decoder = ImageReader::with_format(Cursor::new(&bytes), format).into_decoder()?;
+    let next_ifd = read_u32(next_ifd_ptr)?;
+    if next_ifd != 0 {
+        bail!("multi-page TIFF images are unsupported");
+    }
+    Ok(())
+}
+
+fn validate_and_decode(bytes: &[u8]) -> Result<RgbImage> {
+    let format = image::guess_format(bytes).context("unsupported image encoding")?;
+    if !matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::WebP
+            | ImageFormat::Tiff
+            | ImageFormat::Bmp
+            | ImageFormat::Gif
+    ) {
+        bail!("only static PNG, JPEG, WebP, TIFF, BMP, and GIF images are supported");
+    }
+    // Reject animated / multi-page containers rather than inspecting only frame/page 0.
+    match format {
+        ImageFormat::Png => check_png_static(bytes)?,
+        ImageFormat::WebP => check_webp_static(bytes)?,
+        ImageFormat::Gif => check_gif_static(bytes)?,
+        ImageFormat::Tiff => check_tiff_single_page(bytes)?,
+        _ => {}
+    }
+    let mut decoder = ImageReader::with_format(Cursor::new(bytes), format).into_decoder()?;
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w as u64 * h as u64 > MAX_PIXELS || w > 10000 || h > 10000 {
         bail!("image dimensions exceed OCR limits");
@@ -107,6 +229,21 @@ pub fn sanitize(
             })),
         );
     }
+    Ok(raster)
+}
+
+pub fn sanitize(
+    input: &Path,
+    output: &Path,
+    name: &str,
+    policies: Option<&Value>,
+    patterns: &Path,
+) -> Result<(crate::SanitizeOutcome, Option<Value>)> {
+    if fs::metadata(input)?.len() > MAX_BYTES as u64 {
+        bail!("image exceeds 20 MiB limit");
+    }
+    let bytes = fs::read(input)?;
+    let mut raster = validate_and_decode(&bytes)?;
     if OCR.get().is_none() {
         let engine = crate::build_ocr_from_paths(
             &crate::resolve_near_exe("models/pp-ocrv5_mobile_det.onnx"),
@@ -120,7 +257,7 @@ pub fn sanitize(
         .context("OCR unavailable")?
         .lock()
         .map_err(|_| anyhow::anyhow!("OCR worker failed"))?
-        .predict(vec![raster.clone()])
+        .predict(&[raster.clone()])
         .context("image OCR failed")?;
     let result = results
         .into_iter()
@@ -284,6 +421,85 @@ pub fn sanitize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn encode_image(img: &RgbImage, format: ImageFormat) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, format).unwrap();
+        buf.into_inner()
+    }
+
+    fn build_two_page_tiff_bytes() -> Vec<u8> {
+        // Minimal valid little-endian classic TIFF with two chained IFDs.
+        let mut out = Vec::new();
+        out.extend_from_slice(b"II");
+        out.extend_from_slice(&42u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+        // IFD0: 0 entries, next IFD at offset 14
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&14u32.to_le_bytes());
+        // IFD1: 0 entries, next IFD = 0
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out
+    }
+
+    fn build_tiff_with_subifds() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"II");
+        out.extend_from_slice(&42u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+        out.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+        // Tag 0x014A (SubIFDs), type LONG (4), count 1, value 0
+        out.extend_from_slice(&0x014Au16.to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+        out
+    }
+
+    fn build_animated_webp_bytes() -> Vec<u8> {
+        // RIFF/WEBP with VP8X chunk having animation bit (0x02) set and an ANIM chunk.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"WEBP");
+        payload.extend_from_slice(b"VP8X");
+        payload.extend_from_slice(&10u32.to_le_bytes());
+        let mut vp8x = [0u8; 10];
+        vp8x[0] = 0x02; // animation flag
+        payload.extend_from_slice(&vp8x);
+        payload.extend_from_slice(b"ANIM");
+        payload.extend_from_slice(&6u32.to_le_bytes());
+        payload.extend_from_slice(&[0u8; 6]);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    fn build_animated_gif_bytes() -> Vec<u8> {
+        use image::codecs::gif::GifEncoder;
+        use image::{Delay, Frame, RgbaImage};
+        let mut buf = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut buf);
+            let f1 = Frame::from_parts(
+                RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            );
+            let f2 = Frame::from_parts(
+                RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            );
+            enc.encode_frames([f1, f2]).unwrap();
+        }
+        buf
+    }
+
     #[test]
     fn mask_covers_region_and_padding_without_touching_distant_pixels() {
         let mut img = RgbImage::from_pixel(20, 20, Rgb([255, 255, 255]));
@@ -293,5 +509,56 @@ mod tests {
         assert_eq!(img.get_pixel(14, 14), &Rgb([255, 255, 255]));
         paint(&mut img, (0, 0, 20, 20));
         assert!(img.pixels().all(|p| p.0 == [0, 0, 0]));
+    }
+
+    #[test]
+    fn static_formats_decode_cleanly() {
+        let img = RgbImage::from_pixel(4, 4, Rgb([10, 20, 30]));
+        for fmt in [
+            ImageFormat::Png,
+            ImageFormat::Jpeg,
+            ImageFormat::WebP,
+            ImageFormat::Tiff,
+            ImageFormat::Bmp,
+            ImageFormat::Gif,
+        ] {
+            let bytes = encode_image(&img, fmt);
+            let decoded = validate_and_decode(&bytes)
+                .unwrap_or_else(|e| panic!("static {fmt:?} should decode: {e:#}"));
+            assert_eq!(decoded.dimensions(), (4, 4));
+        }
+    }
+
+    #[test]
+    fn animated_and_multipage_images_fail_closed() {
+        // Animated GIF
+        let err = validate_and_decode(&build_animated_gif_bytes()).unwrap_err();
+        assert!(err.to_string().contains("animated GIF"), "{err:#}");
+
+        // Animated WebP
+        let err = validate_and_decode(&build_animated_webp_bytes()).unwrap_err();
+        assert!(err.to_string().contains("animated WebP"), "{err:#}");
+
+        // Multi-page TIFF
+        let err = validate_and_decode(&build_two_page_tiff_bytes()).unwrap_err();
+        assert!(err.to_string().contains("multi-page TIFF"), "{err:#}");
+
+        // TIFF with SubIFDs
+        let err = validate_and_decode(&build_tiff_with_subifds()).unwrap_err();
+        assert!(err.to_string().contains("SubIFDs"), "{err:#}");
+
+        // APNG (PNG containing an acTL chunk before IEND)
+        let img = RgbImage::from_pixel(2, 2, Rgb([255, 255, 255]));
+        let mut apng = encode_image(&img, ImageFormat::Png);
+        let insert_at = apng.len() - 12; // before IEND
+        let mut actl = Vec::new();
+        actl.extend_from_slice(&8u32.to_be_bytes());
+        actl.extend_from_slice(b"acTL");
+        actl.extend_from_slice(&2u32.to_be_bytes()); // num_frames
+        actl.extend_from_slice(&0u32.to_be_bytes()); // num_plays
+        actl.extend_from_slice(&0u32.to_be_bytes()); // dummy CRC (not checked before rejection)
+        apng.splice(insert_at..insert_at, actl);
+        let err = validate_and_decode(&apng).unwrap_err();
+        assert!(err.to_string().contains("animated"), "{err:#}");
     }
 }

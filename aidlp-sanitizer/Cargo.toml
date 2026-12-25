@@ -2,13 +2,14 @@
 name = "AIDLPAssist"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.95"
 description = "Image OCR + sensitive-data scanner (PaddleOCR ONNX models)"
  
 [dependencies]
 # ── OCR ─────────────────────────────────────────────────────────────────────
 # PaddleOCR inference via ONNX Runtime
-oar-ocr = "0.6"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+oar-ocr = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp", "gif"] }
  
 # ── CLI ─────────────────────────────────────────────────────────────────────
 # Argument parsing — derive macros used for all subcommands
@@ -49,10 +50,11 @@ pdf-extract = "0.7"
 docx-rs = "0.4"
  
 # XLSX / XLS / ODS cell value extraction
-calamine = "0.24"
+calamine = "0.41"
  
 # ZIP reading — extracts word/media/ and xl/media/ from DOCX/XLSX for embedded images
-zip = "0.6"
+# Default features off to drop C compression codecs (bzip2-sys, zstd-sys).
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # SHA-256 for prompt 'replace' tokens — the same [LABEL_xxxxxx] the DLP server
 # produced, so a value keeps one placeholder whichever engine scanned it.
@@ -62,11 +64,11 @@ sha2 = "0.10"
 # Plain HTTP only, so no TLS stack; already in the tree via fastembed.
 ureq = { version = "3", default-features = false, features = ["json"] }
 
-fastembed = "5"
+fastembed = { version = "7.8.2", default-features = false, features = ["onnx", "ort-download-binaries-native-tls", "hf-hub-native-tls", "fancy-regex"] }
 # Pin ort explicitly so both crates agree on the exact version
-ort       = "=2.0.0-rc.12"
-tokenizers = { version = "0.22.2", default-features = false }
-lopdf = "0.45.0"
+ort       = "=2.0.0-rc.15"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+lopdf = "0.48"
 
 
 

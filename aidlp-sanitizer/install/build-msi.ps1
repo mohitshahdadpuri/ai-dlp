@@ -74,7 +74,7 @@ if (-not $SkipBuild) {
     # --target is not redundant. With an explicit target, RUSTFLAGS applies to
     # the target only; without one it also hits build scripts and proc macros,
     # which do not link statically and fail in confusing ways.
-    # ort-sys rc.12 copy-dylibs needs deps and examples under the copy destination.
+    # ort-sys rc.15 copy-dylibs needs deps and examples under the copy destination.
     # Cargo's build-dir layout can put that destination under the profile's build directory.
     $dllDirs = 'build\deps', 'build\examples', 'deps', 'examples' |
         ForEach-Object { Join-Path $releaseDir $_ }

@@ -163,7 +163,7 @@ impl Embedder for LocalMiniLm {
         let mut model = model
             .lock()
             .map_err(|_| anyhow::anyhow!("MiniLM model lock poisoned"))?;
-        model.embed(texts, None)
+        Ok(model.embed(texts, None)?)
     }
 }
 
@@ -188,7 +188,9 @@ fn local_model() -> Result<&'static Mutex<TextEmbedding>> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     let model = TextEmbedding::try_new_from_user_defined(
         model,
-        InitOptionsUserDefined::new().with_intra_threads(threads),
+        InitOptionsUserDefined::new()
+            .with_environment(crate::ort_environment()?)
+            .with_intra_threads(threads),
     )?;
     Ok(crate::EMBEDDING_MODEL.get_or_init(|| Arc::new(Mutex::new(model))))
 }
