@@ -29,7 +29,15 @@
   {
     "label": "Issuer Identification Number",
     "detector": "IIN",
-    "context": {"keywords": ["issuer identification number", "iin", "bank identification number"], "window": 40, "require": true},
+    "context": {
+      "keywords": [
+        "issuer identification number",
+        "iin",
+        "bank identification number"
+      ],
+      "window": 40,
+      "require": true
+    },
     "placeholder": "IIN",
     "pattern": "\\b(\\d{4}[\\s-]?\\d{2})\\b"
   },
@@ -66,7 +74,17 @@
   {
     "label": "National Identification Number",
     "detector": "Aadhar",
-    "context": {"keywords": ["aadhaar", "aadhar", "uid", "uidai", "आधार"], "window": 40, "require": false},
+    "context": {
+      "keywords": [
+        "aadhaar",
+        "aadhar",
+        "uid",
+        "uidai",
+        "आधार"
+      ],
+      "window": 40,
+      "require": false
+    },
     "validate": "verhoeff",
     "placeholder": "AADHAAR",
     "pattern": "\\b(?:[2-9]\\d{11}|[2-9]\\d{3}\\s\\d{4}\\s\\d{4}|[2-9]\\d{3}-\\d{4}-\\d{4}|[2-9]\\d{3}/\\d{4}/\\d{4}|[2-9]\\d{3}\\.\\d{4}\\.\\d{4})\\b"
@@ -75,14 +93,31 @@
     "label": "Voter ID",
     "detector": "VoterID",
     "validate": "voterid",
-    "context": {"keywords": ["voter id", "voter card", "epic number", "elector photo identity card", "मतदाता पहचान पत्र"], "window": 40, "require": true},
+    "context": {
+      "keywords": [
+        "voter id",
+        "voter card",
+        "epic number",
+        "elector photo identity card",
+        "मतदाता पहचान पत्र"
+      ],
+      "window": 40,
+      "require": true
+    },
     "placeholder": "VOTER_ID",
     "pattern": "\\b([A-Z]{3}\\d{7})\\b"
   },
   {
     "label": "Passport Number",
     "detector": "Passport",
-    "context": {"keywords": ["passport", "पासपोर्ट"], "window": 40, "require": true},
+    "context": {
+      "keywords": [
+        "passport",
+        "पासपोर्ट"
+      ],
+      "window": 40,
+      "require": true
+    },
     "placeholder": "PASSPORT",
     "pattern": "\\b([A-Z](?:-?[1-9]\\d{6}|[1-9]\\d\\s\\d{5}))\\b"
   },
@@ -95,7 +130,18 @@
   {
     "label": "Postal code",
     "detector": "Postal",
-    "context": {"keywords": ["postal code", "postcode", "zip code", "pin code", "pincode", "पिन कोड"], "window": 40, "require": true},
+    "context": {
+      "keywords": [
+        "postal code",
+        "postcode",
+        "zip code",
+        "pin code",
+        "pincode",
+        "पिन कोड"
+      ],
+      "window": 40,
+      "require": true
+    },
     "placeholder": "POSTCODE",
     "pattern": "\\b(\\d{3}\\s?\\d{3})\\b"
   },
@@ -195,7 +241,7 @@
     "label": "AWS access key ID",
     "detector": "ApiKey",
     "placeholder": "API_KEY",
-    "pattern": "\\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\\b"
+    "pattern": "\\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\\b"
   },
   {
     "label": "GitHub token",
@@ -225,7 +271,7 @@
     "label": "Stripe secret key",
     "detector": "ApiKey",
     "placeholder": "API_KEY",
-    "pattern": "\\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,247}\\b"
+    "pattern": "\\b(?:sk|rk)_(?:live|test|prod)_[0-9A-Za-z]{16,247}\\b"
   },
   {
     "label": "Razorpay key",
@@ -249,6 +295,7 @@
     "label": "OpenAI or DeepSeek API key",
     "detector": "ApiKey",
     "placeholder": "API_KEY",
+    "minEntropy": 3.0,
     "pattern": "\\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_\\-]{40,}|[A-Za-z0-9]{32,}\\b)"
   },
   {
@@ -280,6 +327,397 @@
     "detector": "ApiKey",
     "placeholder": "API_KEY",
     "pattern": "(?i)\\bAccountKey=[A-Za-z0-9+/]{86}=="
+  },
+  {
+    "label": "Zoho OAuth token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\b1000\\.[a-f0-9]{32}\\.[a-f0-9]{32}\\b"
+  },
+  {
+    "label": "Zoho ZAPI key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.0,
+    "pattern": "\\b(?:1001\\.[a-f0-9]{32}\\.[a-f0-9]{32}(?:-d)?|1003\\.[a-f0-9]{32,64})\\b"
+  },
+  {
+    "label": "Postman API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bPMAK-(?i:[a-f0-9]{24}-[a-f0-9]{34})\\b"
+  },
+  {
+    "label": "Supabase management token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bsbp_[a-z0-9_-]{40}\\b"
+  },
+  {
+    "label": "Supabase project API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bsb_secret_[A-Za-z0-9_-]{31}\\b"
+  },
+  {
+    "label": "Vercel token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bvc[pkair]_[A-Za-z0-9_-]{56}\\b"
+  },
+  {
+    "label": "Cloudflare API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bcf[ua]t_[A-Za-z0-9]{40}[a-f0-9]{8}\\b"
+  },
+  {
+    "label": "Cloudflare Origin CA key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bv1\\.0-[a-f0-9]{24}-[a-f0-9]{146}\\b"
+  },
+  {
+    "label": "Linear API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\blin_api_(?i:[a-z0-9]{40})\\b"
+  },
+  {
+    "label": "Notion API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bntn_[0-9]{11}[A-Za-z0-9]{35}\\b"
+  },
+  {
+    "label": "Replicate API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\br8_[A-Za-z0-9]{37}\\b"
+  },
+  {
+    "label": "Groq API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bgsk_[A-Za-z0-9]{52}\\b"
+  },
+  {
+    "label": "OpenRouter API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bsk-or-v1-[0-9a-fA-F]{64}\\b"
+  },
+  {
+    "label": "Perplexity API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bpplx-[A-Za-z0-9]{48}\\b"
+  },
+  {
+    "label": "Together AI API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\btgp_v1_[A-Za-z0-9_-]{43}\\b"
+  },
+  {
+    "label": "xAI API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bxai-[A-Za-z0-9_-]{70,120}\\b"
+  },
+  {
+    "label": "Pinecone API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bpcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}\\b"
+  },
+  {
+    "label": "LangSmith API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\blsv2_(?:pt|sk)_[0-9a-fA-F]{32}_[0-9a-fA-F]{10}\\b"
+  },
+  {
+    "label": "Google Gemini API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bAQ\\.Ab8RN6[A-Za-z0-9_-]{44}\\b"
+  },
+  {
+    "label": "Anthropic OAuth token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bsk-ant-o[ar]t01-[A-Za-z0-9_-]{80,}\\b"
+  },
+  {
+    "label": "AWS Bedrock API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\b(?P<value>ABSK[A-Za-z0-9+/]{109,269}={0,2})(?:$|[^A-Za-z0-9+/=])"
+  },
+  {
+    "label": "Azure AD client secret",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "(?:^|[\\s'\\\"`>=:(,)])(?P<value>[A-Za-z0-9_~.]{3}\\dQ~[A-Za-z0-9_~.-]{31,34})(?:$|[\\s'\\\"`<),])"
+  },
+  {
+    "label": "Resend API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bre_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}\\b"
+  },
+  {
+    "label": "Brevo API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bxkeysib-[a-fA-F0-9]{64}-[A-Za-z0-9]{16}\\b"
+  },
+  {
+    "label": "Doppler API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bdp\\.pt\\.(?i:[A-Za-z0-9]{43})\\b"
+  },
+  {
+    "label": "DigitalOcean token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bdo[opr]_v1_[a-f0-9]{64}\\b"
+  },
+  {
+    "label": "PyPI upload token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}\\b"
+  },
+  {
+    "label": "RubyGems API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\brubygems_[a-f0-9]{48}\\b"
+  },
+  {
+    "label": "NuGet API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "(?i)\\boy2[a-p][a-z2-7]{15}[aq][a-z2-7]{25}[aeimquy4]\\b"
+  },
+  {
+    "label": "Sentry user token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bsntryu_[a-f0-9]{64}\\b"
+  },
+  {
+    "label": "Sentry org token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\b(?P<value>sntrys_eyJpYXQiO[A-Za-z0-9+/]{10,200}(?:LCJyZWdpb25fdXJs|InJlZ2lvbl91cmwi|cmVnaW9uX3VybCI6)[A-Za-z0-9+/]{10,200}={0,2}_[A-Za-z0-9+/]{43})(?:$|[^A-Za-z0-9+/])"
+  },
+  {
+    "label": "PlanetScale token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bpscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,64}\\b"
+  },
+  {
+    "label": "Render API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\brnd_[A-Za-z0-9]{28}\\b"
+  },
+  {
+    "label": "Neon API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bnapi_[A-Za-z0-9]{64}\\b"
+  },
+  {
+    "label": "PostHog personal API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bphx_[A-Za-z0-9_-]{41,49}\\b"
+  },
+  {
+    "label": "Figma personal access token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bfigd_[A-Za-z0-9_-]{38,42}\\b"
+  },
+  {
+    "label": "Airtable personal access token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bpat[A-Za-z0-9]{14}\\.[a-f0-9]{64}\\b"
+  },
+  {
+    "label": "Databricks API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.0,
+    "pattern": "\\bdapi[a-f0-9]{32}(?:-\\d)?\\b"
+  },
+  {
+    "label": "Docker Hub token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{27,32}\\b"
+  },
+  {
+    "label": "Grafana Cloud API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\b(?P<value>glc_[A-Za-z0-9+/]{40,150}={0,2})(?:$|[^A-Za-z0-9+/=])"
+  },
+  {
+    "label": "Grafana service account token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bglsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}\\b"
+  },
+  {
+    "label": "HashiCorp Terraform API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\b(?i:[a-z0-9]{14})\\.atlasv1\\.[A-Za-z0-9_=-]{60,70}\\b"
+  },
+  {
+    "label": "Pulumi API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.0,
+    "pattern": "\\bpul-[a-f0-9]{40}\\b"
+  },
+  {
+    "label": "Shopify token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.0,
+    "pattern": "\\bshp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}\\b"
+  },
+  {
+    "label": "Tailscale key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\btskey-(?:(?:api|auth|client|webhook)-k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{28,40}|k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{20,40}|scim-[A-Za-z0-9]{8,24}-[A-Za-z0-9]{28,40})\\b"
+  },
+  {
+    "label": "Atlassian Cloud API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bATAT[A-Za-z0-9_=-]{100,}\\b"
+  },
+  {
+    "label": "Buildkite user access token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bbkua_(?:[a-z0-9]{40}|[a-z0-9]{53})\\b"
+  },
+  {
+    "label": "CircleCI personal token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bCCIPAT_[A-Za-z0-9]{22}_[a-z0-9]{40}\\b"
+  },
+  {
+    "label": "Dynatrace API token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bdt0c01\\.(?i:[A-Za-z0-9]{24}\\.[A-Za-z0-9]{64})\\b"
+  },
+  {
+    "label": "Elastic Cloud API key",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\b(?P<value>essu_[A-Za-z0-9_-]{60,200}={0,2})(?:$|[^A-Za-z0-9+/=_-])"
+  },
+  {
+    "label": "Heroku API key v2",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bHRKU-AA[A-Za-z0-9_-]{58}\\b"
+  },
+  {
+    "label": "Artifactory token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\b(?:AKCp[A-Za-z0-9]{68,70}|cmVmd[A-Za-z0-9]{59})\\b"
+  },
+  {
+    "label": "Discord webhook URL",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "pattern": "(?i)https?://(?:(?:canary|ptb)\\.)?discord(?:app)?\\.com/api(?:/v[0-9]{1,2})?/webhooks/[0-9]{17,19}/[A-Za-z0-9_-]{68}\\b"
+  },
+  {
+    "label": "GitLab routable or CI token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "\\b(?:glpat-[A-Za-z0-9_-]{27,300}\\.[0-9a-z]{2}(?:\\.[0-9a-z]{9}|[0-9a-z]{7})|glrt-t\\d_[A-Za-z0-9_-]{27,300}\\.[0-9a-z]{2}[0-9a-z]{7}|gl(?:dt|rt)-[A-Za-z0-9_-]{20,})\\b"
+  },
+  {
+    "label": "Slack app or session token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.2,
+    "pattern": "(?i)\\b(?:xapp-\\d-[A-Z0-9]{6,}-\\d{8,}-[a-z0-9]{16,}|xoxc-\\d{9,15}-\\d{9,15}-\\d{9,15}-[a-f0-9]{64}|xoxe\\.xox[bp]-\\d-[A-Z0-9]{163,166}|xoxe-\\d-[A-Z0-9]{146})\\b"
+  },
+  {
+    "label": "Mapbox secret token",
+    "detector": "ApiKey",
+    "placeholder": "API_KEY",
+    "minEntropy": 3.5,
+    "pattern": "\\bsk\\.eyJ1Ijoi[A-Za-z0-9_-]{15,300}\\.[A-Za-z0-9_-]{21}[AQgw]\\b"
   },
   {
     "label": "Bearer token",
