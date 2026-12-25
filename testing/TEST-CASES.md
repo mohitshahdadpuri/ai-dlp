@@ -218,6 +218,8 @@ Needs a host whose **Recheck host** detail lists `image_ocr_v1`. Works with eith
 | OVR-01 | Type `my PAN is ABCPE1234F` → Enter. On the review card, choose to keep the original PAN | The card asks for a reason (Tax identifiers is `justify`). After you type one, the next Enter sends the PAN unchanged once. History shows an `override` row with the reason and no value |
 | OVR-02 | Type `card 4111 1111 1111 1111` → Enter | The review card offers no way to keep it: Payment card numbers is `never` (`Required by policy`) |
 | OVR-03 | Repeat OVR-01, then type the same PAN in a new prompt → Enter | Removed again: a kept original counts for one send only |
+| OVR-04 | Type `Draft a leave email to my manager Ravi Kumar` and wait for the review card. Select all and delete, without sending | The card closes within a second. It also closes if you type or paste another prompt over the old one, or open another page of the site. It stays open while you only edit the same prompt |
+| OVR-05 | Repeat OVR-04 but keep the original name first, then delete the prompt. Type `salary review for Ravi Kumar` → Enter | The name is replaced again and the prompt is held: what you kept counted for the deleted prompt only |
 
 ---
 
