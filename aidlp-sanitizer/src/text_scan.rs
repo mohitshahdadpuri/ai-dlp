@@ -34,7 +34,7 @@
 //! (`"source": "regex" | "llm"`) and the body carries an `llm` status object.
 
 use crate::llm::LlmResult;
-use crate::validate::Validator;
+use crate::validate::{self, Validator};
 use regex::{Match, Regex, RegexSet, RegexSetBuilder};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -61,6 +61,7 @@ pub struct Detector {
     /// sees. Without one the whole match is the finding.
     value_group: bool,
     validator: Option<Validator>,
+    min_entropy: Option<f64>,
     context: Option<KeywordContext>,
     /// When true, the detector only runs if an active policy explicitly names
     /// it with an enforcing action (`block`/`redact`/`replace`/`warn`); an
@@ -71,45 +72,12 @@ pub struct Detector {
 impl Detector {
     /// Each finding of this detector in `text`, earliest first.
     fn findings<'t>(&self, text: &'t str) -> Vec<Match<'t>> {
-        if self.value_group {
-            self.re.captures_iter(text)
-                .filter_map(|caps| caps.name("value").or_else(|| caps.get(0)))
-                .collect()
-        } else {
-            self.re.find_iter(text).collect()
-        }
+        validate::regex_findings(&self.re, text, self.value_group)
     }
 
-    /// The match if it passes the validator. A card number written with a
-    /// CVV or expiry after it ("4111 1111 1111 1111 123") matches as one span
-    /// that fails Luhn; then the longest shorter span that ends at a group
-    /// boundary, still matches the pattern and passes is used instead.
+    /// The match if it passes the validator and opt-in `minEntropy` floor.
     fn validated<'t>(&self, text: &'t str, m: Match<'t>) -> Option<Match<'t>> {
-        if m.is_empty() {
-            return None;
-        }
-        let Some(validator) = self.validator else {
-            return Some(m);
-        };
-        if validator.accepts(m.as_str()) {
-            return Some(m);
-        }
-        if !validator.retries_shorter_span() {
-            return None;
-        }
-        let value = m.as_str();
-        let cuts = value.char_indices().filter(|&(at, c)| {
-            !c.is_ascii_alphanumeric()
-                && value[..at].ends_with(|p: char| p.is_ascii_alphanumeric())
-        });
-        cuts.rev().map(|(at, _)| m.start() + at).find_map(|cut| {
-            // `find_at` on the prefix keeps offsets into `text` and sees the
-            // text before the match, so `\b` behaves as in the full scan.
-            let shorter = self.re.find_at(&text[..cut], m.start())?;
-            (shorter.start() == m.start() && shorter.end() == cut
-                && validator.accepts(shorter.as_str()))
-                .then_some(shorter)
-        })
+        validate::filter_match(&self.re, text, m, self.validator, self.min_entropy)
     }
 }
 
@@ -245,6 +213,7 @@ impl TextDetectors {
                 validator
             });
 
+            let min_entropy = validate::parse_min_entropy(entry, &name);
             let context = entry.get("context").filter(|value| value.is_object())
                 .map(|value| KeywordContext::from_json(value, &name));
             let opt_in = entry.get("optIn").and_then(Value::as_bool).unwrap_or(false);
@@ -252,7 +221,7 @@ impl TextDetectors {
             match Regex::new(pattern) {
                 Ok(re) => {
                     let value_group = re.capture_names().any(|group| group == Some("value"));
-                    detectors.push(Detector { name, placeholder, re, value_group, validator, context, opt_in })
+                    detectors.push(Detector { name, placeholder, re, value_group, validator, min_entropy, context, opt_in })
                 }
                 Err(e) => skipped.push(format!("{name}: not a valid regex ({e})")),
             }
@@ -2261,5 +2230,221 @@ mod tests {
         assert_eq!(o.json["sanitizedText"], format!("Share docs for {tok}"));
         assert_eq!(o.json["matches"][0]["pattern"], "ProjectCodename");
         assert_eq!(o.json["matches"][0]["source"], "llm");
+    }
+
+    // -- Betterleaks MIT v2.0.3 rules & Shannon entropy ---------------------
+
+    /// Deterministic PRNG so synthetic test tokens stay high-entropy without
+    /// embedding literal credential-like strings in source code.
+    fn synth_from_alphabet(seed: u64, alphabet: &[u8], len: usize) -> String {
+        let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+        let mut out = String::with_capacity(len);
+        for i in 0..len {
+            // Mix and pick every alphabet char early so all synthetic tokens
+            // have realistic entropy without accidental runs.
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let idx = if i < alphabet.len() {
+                (i.wrapping_mul(7).wrapping_add(seed as usize)) % alphabet.len()
+            } else {
+                ((state >> 32) as usize) % alphabet.len()
+            };
+            out.push(alphabet[idx] as char);
+        }
+        out
+    }
+
+    #[test]
+    fn shipped_betterleaks_rules_match_and_clear_own_entropy_threshold() {
+        const HEX: &[u8] = b"0123456789abcdef";
+        const ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        const ALNUM_US: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+        const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const B58: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+        const B32: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+        const LOWER_ALNUM: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+
+        let s = |seed: u64, alpha: &[u8], len: usize| synth_from_alphabet(seed, alpha, len);
+        let cases: Vec<(&str, String)> = vec![
+            ("Zoho OAuth token", format!("1000.{}.{}", s(1, HEX, 32), s(2, HEX, 32))),
+            ("Zoho ZAPI key", format!("1001.{}.{}", s(3, HEX, 32), s(4, HEX, 32))),
+            ("Postman API token", format!("PMAK-{}-{}", s(5, HEX, 24), s(6, HEX, 34))),
+            ("Supabase management token", format!("sbp_{}", s(7, LOWER_ALNUM, 40))),
+            ("Supabase project API key", format!("sb_secret_{}", s(8, ALNUM_US, 31))),
+            ("Vercel token", format!("vcp_{}", s(9, ALNUM_US, 56))),
+            ("Cloudflare API token", format!("cfat_{}{}", s(10, ALNUM, 40), s(11, HEX, 8))),
+            ("Cloudflare Origin CA key", format!("v1.0-{}-{}", s(12, HEX, 24), s(13, HEX, 146))),
+            ("Linear API key", format!("lin_api_{}", s(14, LOWER_ALNUM, 40))),
+            ("Notion API token", format!("ntn_{}{}", "12345678901", s(15, ALNUM, 35))),
+            ("Replicate API token", format!("r8_{}", s(16, ALNUM, 37))),
+            ("Groq API key", format!("gsk_{}", s(17, ALNUM, 52))),
+            ("OpenRouter API key", format!("sk-or-v1-{}", s(18, HEX, 64))),
+            ("Perplexity API key", format!("pplx-{}", s(19, ALNUM, 48))),
+            ("Together AI API key", format!("tgp_v1_{}", s(20, ALNUM_US, 43))),
+            ("xAI API key", format!("xai-{}", s(21, ALNUM_US, 76))),
+            ("Pinecone API key", format!("pcsk_{}_{}", s(22, ALNUM, 6), s(23, ALNUM, 63))),
+            ("LangSmith API token", format!("lsv2_pt_{}_{}", s(24, HEX, 32), s(25, HEX, 10))),
+            ("Google Gemini API key", format!("AQ.Ab8RN6{}", s(26, ALNUM_US, 44))),
+            ("Anthropic OAuth token", format!("sk-ant-oat01-{}", s(27, ALNUM_US, 86))),
+            ("AWS Bedrock API key", format!("ABSK{}=", s(28, B64, 120))),
+            ("Azure AD client secret", format!("{}7Q~{}", s(29, ALNUM, 3), s(30, ALNUM, 32))),
+            ("Resend API key", format!("re_{}_{}", s(31, B58, 8), s(32, B58, 24))),
+            ("Brevo API key", format!("xkeysib-{}-{}", s(33, HEX, 64), s(34, ALNUM, 16))),
+            ("Doppler API token", format!("dp.pt.{}", s(35, ALNUM, 43))),
+            ("DigitalOcean token", format!("dop_v1_{}", s(36, HEX, 64))),
+            ("PyPI upload token", format!("pypi-AgEIcHlwaS5vcmc{}", s(37, ALNUM_US, 60))),
+            ("RubyGems API token", format!("rubygems_{}", s(38, HEX, 48))),
+            ("NuGet API key", format!("oy2a{}a{}a", s(39, B32, 15), s(40, B32, 25))),
+            ("Sentry user token", format!("sntryu_{}", s(41, HEX, 64))),
+            ("Sentry org token", format!("sntrys_eyJpYXQiO{}LCJyZWdpb25fdXJs{}_{}", s(42, B64, 24), s(43, B64, 24), s(44, B64, 43))),
+            ("PlanetScale token", format!("pscale_tkn_{}", s(45, ALNUM_US, 40))),
+            ("Render API key", format!("rnd_{}", s(46, ALNUM, 28))),
+            ("Neon API key", format!("napi_{}", s(47, ALNUM, 64))),
+            ("PostHog personal API key", format!("phx_{}", s(48, ALNUM_US, 43))),
+            ("Figma personal access token", format!("figd_{}", s(49, ALNUM_US, 40))),
+            ("Airtable personal access token", format!("pat{}.{}", s(50, ALNUM, 14), s(51, HEX, 64))),
+            ("Databricks API token", format!("dapi{}", s(52, HEX, 32))),
+            ("Docker Hub token", format!("dckr_pat_{}", s(53, ALNUM_US, 27))),
+            ("Grafana Cloud API token", format!("glc_{}=", s(54, B64, 60))),
+            ("Grafana service account token", format!("glsa_{}_{}", s(55, ALNUM, 32), s(56, HEX, 8))),
+            ("HashiCorp Terraform API token", format!("{}.atlasv1.{}", s(57, LOWER_ALNUM, 14), s(58, ALNUM_US, 64))),
+            ("Pulumi API token", format!("pul-{}", s(59, HEX, 40))),
+            ("Shopify token", format!("shpat_{}", s(60, HEX, 32))),
+            ("Tailscale key", format!("tskey-auth-k{}CNTRL-{}", s(61, ALNUM, 10), s(62, ALNUM, 32))),
+            ("Atlassian Cloud API token", format!("ATAT{}", s(63, ALNUM_US, 108))),
+            ("Buildkite user access token", format!("bkua_{}", s(64, LOWER_ALNUM, 40))),
+            ("CircleCI personal token", format!("CCIPAT_{}_{}", s(65, ALNUM, 22), s(66, LOWER_ALNUM, 40))),
+            ("Dynatrace API token", format!("dt0c01.{}.{}", s(67, ALNUM, 24), s(68, ALNUM, 64))),
+            ("Elastic Cloud API key", format!("essu_{}=", s(69, ALNUM_US, 72))),
+            ("Heroku API key v2", format!("HRKU-AA{}", s(70, ALNUM_US, 58))),
+            ("Artifactory token", format!("AKCp{}", s(71, ALNUM, 68))),
+            ("Discord webhook URL", format!("https://discord.com/api/webhooks/123456789012345678/{}", s(72, ALNUM_US, 68))),
+            ("GitLab routable or CI token", format!("glpat-{}.01.{}", s(73, ALNUM_US, 32), s(74, LOWER_ALNUM, 9))),
+            ("Slack app or session token", format!("xapp-1-{}-1234567890-{}", s(75, ALNUM, 12), s(76, LOWER_ALNUM, 32))),
+            ("Mapbox secret token", format!("sk.eyJ1Ijoi{}.{}Q", s(77, ALNUM_US, 28), s(78, ALNUM_US, 21))),
+        ];
+
+        let raw: Vec<Value> = serde_json::from_str(SHIPPED_PATTERNS).unwrap();
+        let detectors = TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap();
+        let policies = PolicyIndex::from_json(None);
+
+        assert_eq!(cases.len(), 56, "keep test matrix in sync with all 56 new Betterleaks rules");
+        for (label, token) in &cases {
+            let entry = raw.iter().find(|e| e["label"] == *label)
+                .unwrap_or_else(|| panic!("missing rule {label}"));
+            let re = Regex::new(entry["pattern"].as_str().unwrap()).unwrap();
+            let value_group = re.capture_names().any(|g| g == Some("value"));
+            let found_vals = validate::regex_findings(&re, token, value_group);
+            assert_eq!(found_vals.len(), 1, "{label}: failed regex on {token}");
+            if let Some(min_h) = entry.get("minEntropy").and_then(Value::as_f64) {
+                let h = validate::shannon_entropy(found_vals[0].as_str());
+                assert!(h >= min_h, "{label}: entropy {h:.3} < minEntropy {min_h}");
+            }
+            let prompt = format!("please inspect {token} now");
+            let outcome = scan(&prompt, &detectors, &policies, "s");
+            assert_eq!(patterns_of(&outcome), ["ApiKey"], "{label}: {}", outcome.json);
+            assert_eq!(outcome.json["matches"][0]["value"], token.as_str(), "{label}");
+        }
+    }
+
+    #[test]
+    fn overlap_dedupes_new_rules_against_password_and_bearer() {
+        let gsk = format!("gsk_{}", synth_from_alphabet(90, b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 52));
+        let sbp = format!("sbp_{}", synth_from_alphabet(91, b"abcdefghijklmnopqrstuvwxyz0123456789", 40));
+        for (text, expected_val) in [
+            (format!("api_key = {gsk}"), gsk.as_str()),
+            (format!("Authorization: Bearer {sbp}"), sbp.as_str()),
+        ] {
+            let outcome = scan_shipped(&text);
+            assert_eq!(patterns_of(&outcome), ["ApiKey"], "{text}: {}", outcome.json);
+            assert_eq!(outcome.json["matches"][0]["value"], expected_val, "{text}");
+        }
+    }
+
+    #[test]
+    fn low_entropy_vendor_placeholders_are_rejected() {
+        // Construct vendor-prefixed low-entropy placeholders and doc examples at
+        // runtime so no literal secret-looking tokens appear in source or JSONL.
+        let cases: Vec<(&str, String, bool)> = vec![
+            ("supabase-mgmt", format!("SUPABASE_ACCESS_TOKEN={}{}", "sbp_", "x".repeat(40)), false),
+            ("supabase-sec", format!("SUPABASE_SECRET={}{}", "sb_secret_", "0".repeat(31)), false),
+            ("vercel", format!("VERCEL_TOKEN={}{}", "vcp_", "x".repeat(56)), false),
+            ("groq", format!("GROQ_API_KEY={}{}", "gsk_", "0".repeat(52)), false),
+            ("linear", format!("LINEAR_API_KEY={}{}", "lin_api_", "x".repeat(40)), false),
+            ("notion", format!("NOTION_TOKEN={}{}{}", "ntn_", "0".repeat(11), "a".repeat(35)), false),
+            ("replicate", format!("REPLICATE_API_TOKEN={}{}", "r8_", "x".repeat(37)), false),
+            ("openrouter", format!("OPENROUTER_API_KEY={}{}", "sk-or-v1-", "0".repeat(64)), false),
+            ("perplexity", format!("PPLX_API_KEY={}{}", "pplx-", "x".repeat(48)), false),
+            ("postman", format!("POSTMAN_API_KEY={}{}-{}", "PMAK-", "0".repeat(24), "0".repeat(34)), false),
+            ("zoho", format!("ZOHO_TOKEN=1000.{}.{}", "0".repeat(32), "0".repeat(32)), false),
+            ("digitalocean", format!("DIGITALOCEAN_TOKEN={}{}", "dop_v1_", "deadbeef".repeat(8)), false),
+            ("resend", format!("RESEND_API_KEY={}{}_{}", "re_", "a".repeat(8), "b".repeat(24)), false),
+            ("shopify", format!("SHOPIFY_TOKEN={}{}", "shpat_", "0".repeat(32)), false),
+            ("databricks", format!("DATABRICKS_TOKEN={}{}", "dapi", "abcd".repeat(8)), false),
+            ("pulumi", format!("PULUMI_ACCESS_TOKEN={}{}", "pul-", "cafebabe".repeat(5)), false),
+            ("cloudflare", format!("CF_TOKEN={}{}{}", "cfat_", "a".repeat(40), "0".repeat(8)), false),
+            ("aws-doc", format!("AWS docs example key ID: {}{}", "AKIA", "IOSFODNN7EXAMPLE"), true),
+            ("short-prefixes", format!(
+                "Prefix reference: {sbp}, {vcp}, {gsk}, {ntn}, {r8}, {lin}, {pmak}, {xapp}-1-A-1-a, sk-learn.",
+                sbp = "sbp_", vcp = "vcp_", gsk = "gsk_", ntn = "ntn_",
+                r8 = "r8_", lin = "lin_api_", pmak = "PMAK-", xapp = "xapp",
+            ), false),
+            ("slack-channel", format!("Discuss deployment issues in #{}ops or #{}alerts channel.", "xoxc-", "xapp-"), false),
+        ];
+
+        let raw: Vec<Value> = serde_json::from_str(SHIPPED_PATTERNS).unwrap();
+        let new_start = raw.iter().position(|e| e["label"] == "Zoho OAuth token").unwrap();
+        let new_end = raw.iter().position(|e| e["label"] == "Bearer token").unwrap();
+        let new_slice = serde_json::to_string(&raw[new_start..new_end]).unwrap();
+        let new_detectors = TextDetectors::from_json_str(&new_slice).unwrap();
+        let policies = PolicyIndex::from_json(None);
+
+        for (id, text, expected_existing) in &cases {
+            let o = scan(text, &new_detectors, &policies, "s");
+            assert!(
+                o.json["matches"].as_array().unwrap().is_empty(),
+                "new rule false positive on {id}: {}", o.json
+            );
+            let full = scan_shipped(text);
+            let api_hits = patterns_of(&full).into_iter().filter(|p| p == "ApiKey").count();
+            if *expected_existing {
+                assert!(api_hits >= 1, "expected existing rule hit on {id}");
+            } else {
+                assert_eq!(api_hits, 0, "unexpected ApiKey hit on {id}: {}", full.json);
+            }
+        }
+    }
+
+    #[test]
+    fn secrets_negative_fixture_has_zero_hits_from_new_rules() {
+        let fixture = include_str!("../../eval/secrets_negative.jsonl");
+        let raw: Vec<Value> = serde_json::from_str(SHIPPED_PATTERNS).unwrap();
+        let new_start = raw.iter().position(|e| e["label"] == "Zoho OAuth token").unwrap();
+        let new_end = raw.iter().position(|e| e["label"] == "Bearer token").unwrap();
+        let new_slice = serde_json::to_string(&raw[new_start..new_end]).unwrap();
+        let new_detectors = TextDetectors::from_json_str(&new_slice).unwrap();
+        let policies = PolicyIndex::from_json(None);
+
+        let mut rows = 0;
+        for line in fixture.lines().filter(|l| !l.trim().is_empty()) {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let id = row["id"].as_str().unwrap();
+            let text = row["text"].as_str().unwrap();
+            rows += 1;
+            let o = scan(text, &new_detectors, &policies, "s");
+            assert!(
+                o.json["matches"].as_array().unwrap().is_empty(),
+                "new rule false positive on {id}: {}", o.json
+            );
+            // Full shipped set must also only flag rows marked expectedExisting.
+            let full = scan_shipped(text);
+            let expected_existing = row.get("expectedExisting").and_then(Value::as_bool).unwrap_or(false);
+            let api_hits = patterns_of(&full).into_iter().filter(|p| p == "ApiKey").count();
+            if expected_existing {
+                assert!(api_hits >= 1, "expected existing rule hit on {id}");
+            } else {
+                assert_eq!(api_hits, 0, "unexpected ApiKey hit on {id}: {}", full.json);
+            }
+        }
+        assert!(rows >= 20, "expected substantive negative fixture, got {rows} rows");
     }
 }
