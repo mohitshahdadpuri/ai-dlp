@@ -626,7 +626,7 @@ fn classify_text_for_host(text: &str) -> Option<(String, f32)> {
 
 /// One entry parsed out of patterns.json — either a regex or a keyword list.
 enum PatternEntry {
-    Regex(String, String, String), // label, detector, pattern
+    Regex(String, String, String, bool), // label, detector, pattern, opt_in
     Keyword(KeywordDef),
 }
 
@@ -677,7 +677,8 @@ fn load_pattern_entries_from_json(path: &str) -> Result<Vec<PatternEntry>> {
             .to_string();
 
         if let Some(pattern) = entry.get("pattern").and_then(|v| v.as_str()) {
-            out.push(PatternEntry::Regex(label, detector, pattern.to_string()));
+            let opt_in = entry.get("optIn").and_then(|v| v.as_bool()).unwrap_or(false);
+            out.push(PatternEntry::Regex(label, detector, pattern.to_string(), opt_in));
         } else if let Some(file_path) = entry.get("filePath").and_then(|v| v.as_str()) {
             let case_sensitive = entry.get("CaseSensitive")
                 .and_then(|v| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))
@@ -761,7 +762,7 @@ fn match_keywords(text: &str, patterns: &[KeywordPattern]) -> Vec<PatternMatch> 
 
 pub struct PatternSet {
     set:              RegexSet,
-    patterns:         Vec<(String, String, Regex)>,
+    patterns:         Vec<(String, String, Regex, bool)>,
     keyword_patterns: Vec<KeywordPattern>,
 }
 
@@ -775,24 +776,25 @@ impl PatternSet {
     ) -> Result<Self> {
         let raw = load_pattern_entries_from_json(json_path)?;
 
+        let explicit_filter = filter_labels.is_some();
         let filtered: Vec<PatternEntry> = raw.into_iter()
             .filter(|entry| {
-                let label = match entry {
-                    PatternEntry::Regex(label, _, _) => label.as_str(),
-                    PatternEntry::Keyword(def)       => def.label.as_str(),
+                let (label, detector) = match entry {
+                    PatternEntry::Regex(label, detector, _, _) => (label.as_str(), detector.as_str()),
+                    PatternEntry::Keyword(def)                 => (def.label.as_str(), def.detector.as_str()),
                 };
-                filter_labels.map_or(true, |set| set.contains(label))
+                filter_labels.map_or(true, |set| set.contains(label) || set.contains(detector))
             })
             .collect();
 
-        let mut patterns: Vec<(String, String, Regex)> = Vec::new();
+        let mut patterns: Vec<(String, String, Regex, bool)> = Vec::new();
         let mut keyword_patterns: Vec<KeywordPattern> = Vec::new();
 
         for entry in filtered {
             match entry {
-                PatternEntry::Regex(label, detector, pat) => {
+                PatternEntry::Regex(label, detector, pat, opt_in) => {
                     match Regex::new(&pat) {
-                        Ok(r)  => patterns.push((label, detector, r)),
+                        Ok(r)  => patterns.push((label, detector, r, opt_in && !explicit_filter)),
                         Err(e) => eprintln!("Warning: skipping pattern '{}': {}", label, e),
                     }
                 }
@@ -819,7 +821,7 @@ impl PatternSet {
         }
 
         let valid_pats: Vec<&str> = patterns.iter()
-            .map(|(_, _, re)| re.as_str())
+            .map(|(_, _, re, _)| re.as_str())
             .collect();
 
         let set = RegexSet::new(&valid_pats)
@@ -829,13 +831,20 @@ impl PatternSet {
     }
 
     pub fn filter_by_policies(&self, policies: &text_scan::PolicyIndex) -> Self {
-        let patterns: Vec<(String, String, Regex)> = self
+        let patterns: Vec<(String, String, Regex, bool)> = self
             .patterns
             .iter()
-            .filter(|(_, detector, _)| policies.should_sanitize_detector(detector))
-            .cloned()
+            .filter(|(_, detector, _, opt_in)| {
+                if *opt_in {
+                    policies.is_explicitly_enabled(detector)
+                        && policies.should_sanitize_detector(detector)
+                } else {
+                    policies.should_sanitize_detector(detector)
+                }
+            })
+            .map(|(label, detector, re, _)| (label.clone(), detector.clone(), re.clone(), false))
             .collect();
-        let valid_pats: Vec<&str> = patterns.iter().map(|(_, _, re)| re.as_str()).collect();
+        let valid_pats: Vec<&str> = patterns.iter().map(|(_, _, re, _)| re.as_str()).collect();
         let set = RegexSet::new(&valid_pats).expect("RegexSet build failed");
         let keyword_patterns: Vec<KeywordPattern> = self
             .keyword_patterns
@@ -1819,7 +1828,10 @@ fn match_full_text(
 
     // Phase 2: run only the patterns that fired, across the full text
     for idx in matching_indices {
-        let (label, _detector, re) = &ps.patterns[idx];
+        let (label, _detector, re, opt_in) = &ps.patterns[idx];
+        if *opt_in {
+            continue;
+        }
         for m in re.find_iter(text) {
             let nl = newline_index.get_or_insert_with(|| build_newline_index(text));
             let line_no = line_number_at(nl, m.start());
@@ -3897,7 +3909,10 @@ fn collect_spans(text: &str, ps: &PatternSet, include_keywords: bool) -> Vec<Red
 
     // Phase 1: RegexSet screen -> Phase 2: targeted extraction (same as scan).
     for idx in ps.set.matches(text).into_iter() {
-        let (label, detector, re) = &ps.patterns[idx];
+        let (label, detector, re, opt_in) = &ps.patterns[idx];
+        if *opt_in {
+            continue;
+        }
         for m in re.find_iter(text) {
             if m.start() != m.end() {
                 spans.push(RedSpan {
@@ -3944,28 +3959,27 @@ fn collect_spans(text: &str, ps: &PatternSet, include_keywords: bool) -> Vec<Red
 
 /// Turn one matched value into its redacted replacement.
 fn redact_value(matched: &str, label: &str, mode: RedactMode, mask_char: char) -> String {
+    redact_value_with_salt(matched, label, mode, mask_char, host_hash_salt())
+}
+
+/// Turn one matched value into its redacted replacement using an explicit salt
+/// for `RedactMode::Hash` (`[LABEL:<64 lowercase hex SHA-256 of salt\0value>]`).
+fn redact_value_with_salt(
+    matched: &str,
+    label: &str,
+    mode: RedactMode,
+    mask_char: char,
+    salt: &str,
+) -> String {
     match mode {
         RedactMode::Mask => {
             let n = matched.chars().filter(|c| !c.is_whitespace()).count().max(1);
             std::iter::repeat(mask_char).take(n).collect()
         }
         RedactMode::Label => format!("[{}]", label),
-        RedactMode::Hash => format!("[{}:{}]", label, fnv1a_hex(matched)),
+        RedactMode::Hash => format!("[{}:{}]", label, text_scan::salted_sha256_hex(matched, salt)),
         RedactMode::Remove => String::new(),
     }
-}
-
-/// 64-bit FNV-1a as 16 hex chars. Deterministic pseudonym for `--mode hash`.
-/// NOT cryptographic — it hides the value and lets equal values correlate; it is
-/// not meant to resist a determined pre-image/brute-force attack on low-entropy
-/// inputs. Swap in SHA-256 (add the `sha2` crate) if you need that.
-fn fnv1a_hex(s: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    format!("{:016x}", h)
 }
 
 /// Heuristic: does this byte buffer look like UTF-8 text (vs binary)? Samples the
@@ -5338,11 +5352,11 @@ mod office_tests {
             ("Credit card num", "CreditCard", r"\b\d{13,19}\b"),
             ("PAN", "PAN", r"\b([A-Z]{3}[CPHFATBLJG][A-Z]\d{4}[A-Z])\b"),
         ];
-        let patterns: Vec<(String, String, Regex)> = raw
+        let patterns: Vec<(String, String, Regex, bool)> = raw
             .iter()
-            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap()))
+            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap(), false))
             .collect();
-        let set = RegexSet::new(patterns.iter().map(|(_, _, r)| r.as_str())).unwrap();
+        let set = RegexSet::new(patterns.iter().map(|(_, _, r, _)| r.as_str())).unwrap();
         PatternSet { set, patterns, keyword_patterns: Vec::new() }
     }
 
@@ -5490,11 +5504,11 @@ mod archive_tests {
 
     fn patterns() -> PatternSet {
         let raw = [("PAN", "PAN", r"\b([A-Z]{5}\d{4}[A-Z])\b")];
-        let patterns: Vec<(String, String, Regex)> = raw
+        let patterns: Vec<(String, String, Regex, bool)> = raw
             .iter()
-            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap()))
+            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap(), false))
             .collect();
-        let set = RegexSet::new(patterns.iter().map(|(_, _, r)| r.as_str())).unwrap();
+        let set = RegexSet::new(patterns.iter().map(|(_, _, r, _)| r.as_str())).unwrap();
         PatternSet { set, patterns, keyword_patterns: Vec::new() }
     }
 
@@ -5621,11 +5635,11 @@ mod archive_tests {
             ("IPv4 Address", "IPv4", r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"),
             ("Postal code", "Postal", r"\b(\d{3}\s?\d{3})\b"),
         ];
-        let patterns: Vec<(String, String, Regex)> = raw
+        let patterns: Vec<(String, String, Regex, bool)> = raw
             .iter()
-            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap()))
+            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap(), false))
             .collect();
-        let set = RegexSet::new(patterns.iter().map(|(_, _, r)| r.as_str())).unwrap();
+        let set = RegexSet::new(patterns.iter().map(|(_, _, r, _)| r.as_str())).unwrap();
         let ps = PatternSet { set, patterns, keyword_patterns: Vec::new() };
 
         let policies = text_scan::PolicyIndex::from_json(Some(&serde_json::json!([
@@ -5656,5 +5670,62 @@ mod archive_tests {
         let (cat, conf) = clf.unwrap();
         assert_eq!(cat, "Legal");
         assert!(conf >= 0.55);
+    }
+
+    #[test]
+    fn hash_mode_uses_salted_sha256_deterministically_without_leakage() {
+        let raw = "ABCDE1234F";
+        let salt_a = "salt-alpha-0123456789abcdef";
+        let salt_b = "salt-bravo-0123456789abcdef";
+
+        let h1 = redact_value_with_salt(raw, "PAN", RedactMode::Hash, '*', salt_a);
+        let h2 = redact_value_with_salt(raw, "PAN", RedactMode::Hash, '*', salt_a);
+        let h_other_salt = redact_value_with_salt(raw, "PAN", RedactMode::Hash, '*', salt_b);
+        let h_other_val = redact_value_with_salt("PQRST6789K", "PAN", RedactMode::Hash, '*', salt_a);
+
+        // Deterministic for identical value + salt so repeated values correlate.
+        assert_eq!(h1, h2);
+        // Salt-dependent and value-dependent.
+        assert_ne!(h1, h_other_salt);
+        assert_ne!(h1, h_other_val);
+        // Never leaks the raw value or salt.
+        assert!(!h1.contains(raw));
+        assert!(!h1.contains(salt_a));
+        // Exact format: [LABEL:<64 lowercase hex chars>]
+        let digest = h1
+            .strip_prefix("[PAN:")
+            .and_then(|s| s.strip_suffix(']'))
+            .expect("expected [PAN:<hex>] format");
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    }
+
+    #[test]
+    fn opt_in_pattern_set_entry_skips_unless_explicitly_enabled() {
+        let uuid_pat = r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})\b";
+        let patterns = vec![("UUID".to_string(), "UUID".to_string(), Regex::new(uuid_pat).unwrap(), true)];
+        let set = RegexSet::new([uuid_pat]).unwrap();
+        let ps = PatternSet { set, patterns, keyword_patterns: Vec::new() };
+        let sample = "req 550e8400-e29b-41d4-a716-446655440000";
+
+        // Default sanitize (no explicit enable): skipped.
+        let (_, n_default, _) = sanitize_text_with_detectors(sample, &ps, RedactMode::Mask, '*', false);
+        assert_eq!(n_default, 0);
+
+        // Policy empty / unmapped or allow: still skipped (never fails closed).
+        let unmapped = ps.filter_by_policies(&text_scan::PolicyIndex::from_json(None));
+        assert!(unmapped.is_empty());
+        let allowed = ps.filter_by_policies(&text_scan::PolicyIndex::from_json(Some(&serde_json::json!([
+            { "id": "p-uuid", "status": "active", "action": "allow", "detectors": ["UUID"] }
+        ]))));
+        assert!(allowed.is_empty());
+
+        // Policy active redact: included and sanitized.
+        let enabled = ps.filter_by_policies(&text_scan::PolicyIndex::from_json(Some(&serde_json::json!([
+            { "id": "p-uuid", "status": "active", "action": "redact", "detectors": ["UUID"] }
+        ]))));
+        let (_, n_enabled, dets) = sanitize_text_with_detectors(sample, &enabled, RedactMode::Mask, '*', false);
+        assert_eq!(n_enabled, 1);
+        assert_eq!(dets, vec!["UUID".to_string()]);
     }
 }
