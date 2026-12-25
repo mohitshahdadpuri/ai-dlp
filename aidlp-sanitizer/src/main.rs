@@ -66,6 +66,8 @@ mod ner;
 mod llm;
 mod text_scan;
 mod image_scan;
+mod ooxml_runs;
+mod pdf_ocr;
 
 mod validate;
 
@@ -1465,41 +1467,17 @@ fn ocr_scanned_pdf(
     quiet: bool,
     sleep_ms: u64,
 ) -> Result<Vec<OcrRegion>> {
-    use std::process::Command;
-    let tmp_prefix = std::env::temp_dir().join("oar_ocr_pdf_page");
-    let tmp_prefix_str = tmp_prefix.to_str().context("temp path not UTF-8")?;
+    if !quiet { eprintln!("Scanned PDF detected — rendering pages in-process with hayro…"); }
 
-    if !quiet { eprintln!("Scanned PDF detected — rendering pages with pdftoppm…"); }
+    let pages = pdf_ocr::rasterize_pdf_pages(path, pdf_ocr::DEFAULT_DPI, pdf_ocr::MAX_PDF_PAGES)
+        .with_context(|| format!("Failed to rasterize scanned PDF '{}'", path.display()))?;
 
-    let status = Command::new("pdftoppm")
-        .args(["-png", "-r", "200", path.to_str().unwrap(), tmp_prefix_str])
-        .status();
-
-    let page_images: Vec<PathBuf> = match status {
-        Ok(s) if s.success() => {
-            let mut imgs: Vec<PathBuf> = glob::glob(&format!("{}-*.png", tmp_prefix_str))
-                .unwrap_or_else(|_| glob::glob("").unwrap())
-                .filter_map(|e| e.ok())
-                .collect();
-            imgs.sort();
-            imgs
-        }
-        _ => {
-            eprintln!("Warning: pdftoppm not found. Install poppler-utils for scanned PDF support.");
-            vec![path.to_path_buf()]
-        }
-    };
-
-    if page_images.is_empty() { return Ok(vec![]); }
-    if !quiet { eprintln!("Running OCR on {} page(s)…", page_images.len()); }
+    if pages.is_empty() { return Ok(vec![]); }
+    if !quiet { eprintln!("Running OCR on {} page(s)…", pages.len()); }
 
     let mut all_regions = Vec::new();
-    for (page_idx, img_path) in page_images.iter().enumerate() {
-        let img = match load_image(img_path) {
-            Ok(i)  => i,
-            Err(e) => { eprintln!("Warning: page {}: {}", page_idx + 1, e); continue; }
-        };
-        let results = ocr.predict(&[img]).context("OCR inference failed")?;
+    for page in pages {
+        let results = ocr.predict(&[page.image]).context("OCR inference failed")?;
         // Sleep between pages to give the OS breathing room
         if sleep_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
@@ -1511,13 +1489,12 @@ fn ocr_scanned_pdf(
                         all_regions.push(OcrRegion {
                             text:       text.to_string(),
                             confidence: conf,
-                            source:     format!("PDF page {}", page_idx + 1),
+                            source:     format!("PDF page {}", page.page_number),
                         });
                     }
                 }
             }
         }
-        if img_path != path { let _ = fs::remove_file(img_path); }
     }
     Ok(all_regions)
 }
@@ -3582,6 +3559,11 @@ fn sanitize_ooxml_file(
                 extract_xml_text_sample(&xml, &mut clf_sample, 4096);
                 let (clean, n, dets) = if role == PartRole::Worksheet {
                     redact_worksheet_xml_with_detectors(&xml, ps, mode, mask_char, include_keywords)
+                } else if let Some(run_kind) = ooxml_runs::OoxmlRunKind::for_part(&name) {
+                    ooxml_runs::redact_ooxml_runs_with_detectors(
+                        &xml, run_kind, ps, mode, mask_char, include_keywords,
+                    )
+                    .with_context(|| format!("run-merging redaction failed for '{name}'"))?
                 } else {
                     redact_xml_text_nodes_with_detectors(&xml, ps, mode, mask_char, include_keywords)
                 };
@@ -3605,12 +3587,14 @@ fn sanitize_ooxml_file(
         supported: true,
         copied: false,
         redactions: total,
-        note: "note: office redaction covers text nodes, shared strings and inline \
-               strings; a value split across formatting runs may survive — re-save \
-               the source to merge runs if so. A spreadsheet cell holding a redacted \
-               number is retyped as text, because a masked value is no longer a \
-               number. ODF (.ods) keeps cell values in attributes as well as text, \
-               and only the text is redacted"
+        note: "note: office redaction merges formatting runs across paragraphs and \
+               shared strings (DOCX w:p including headers/footers/footnotes/endnotes/\
+               comments/w:delText/w:instrText/w:fldSimple, PPTX a:p including a:fld and \
+               a:br boundaries, XLSX si/t skipping phonetic rPh) and decodes XML \
+               entities including numeric character references. A spreadsheet cell \
+               holding a redacted number is retyped as text, because a masked value is \
+               no longer a number. ODF (.ods) keeps cell values in attributes as well \
+               as text, and only the text is redacted"
             .to_string(),
         skipped: Vec::new(),
         matched_detectors,
@@ -5054,10 +5038,15 @@ fn sanitize_pdf_file(
     let (text, is_scanned) =
         extract_pdf_text(input).with_context(|| "reading PDF text layer")?;
     if is_scanned {
+        if pdf_ocr::scanned_pdf_ocr_enabled() {
+            return pdf_ocr::sanitize_scanned_pdf(
+                input, output, ps, mode, mask_char, include_keywords,
+            );
+        }
         bail!(
             "PDF looks scanned / image-only (little or no text layer). Text redaction \
-             can't touch pixels, so refusing (fail-closed). This would need OCR-box \
-             redaction of the page images."
+             can't touch pixels, so refusing (fail-closed). Enable pure-Rust hayro \
+             scanned-PDF OCR via AIDLP_PDF_OCR=1 or aidlp-host.json pdfOcr.enabled=true."
         );
     }
 

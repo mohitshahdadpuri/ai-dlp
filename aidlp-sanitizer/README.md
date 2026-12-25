@@ -69,11 +69,25 @@ aidlp-sanitizer/
 | Office OOXML/ODF (docx, xlsx, pptx, docm, xlsm, pptm, odt, ods, odp) | Text-node level — rewrites XML parts inside the zip |
 | pdf, images, legacy .doc/.xls, archives, .msg/.pst | **Fail-closed** by default (never returns an uncleaned file); override with `--on-unsupported copy` (UNSAFE) |
 
-Two honest limitations:
-- **Office run-splitting.** A value split across formatting runs (e.g. `ABCDE` +
-  `1234F` in two `<w:t>` elements) can survive, because redaction happens per
-  XML text node. Re-saving the source usually merges runs. For guaranteed office
-  redaction you'd extract → redact → rebuild the document model (bigger change).
+Two notes on Office and PDF redaction:
+- **Office run-merging.** OOXML parts are streamed through `quick-xml` with
+  paragraph/shared-string run merging and XML entity decoding (including numeric
+  character references like `&#x41;`): DOCX `w:p` (`w:t`, `w:delText`,
+  `w:instrText`, `w:fldSimple` across body, headers, footers, footnotes,
+  endnotes, and comments), PPTX `a:p` (`a:t`, `a:fld`, `a:br` line breaks across
+  slides, notes, and comments), and XLSX `xl/sharedStrings.xml` (`si`/`t`,
+  skipping phonetic `<rPh>` runs). Malformed XML fails closed.
+- **Scanned-PDF OCR (pure Rust `hayro`).** CLI `--pdf-ocr` uses in-process
+  `hayro` page rasterization (no `pdftoppm` or `pdfium` binary required). In
+  `sanitize`, native text PDFs keep fast text-layer redaction; scanned /
+  image-only PDFs fail closed by default until opted in with `AIDLP_PDF_OCR=1`
+  or `"pdfOcr": { "enabled": true }` in `aidlp-host.json`. When enabled, pages
+  are bounded (`MAX_PDF_PAGES = 50`, `MAX_PDF_BYTES = 50 MiB`,
+  `MAX_PIXELS = 20 MP`), OCR'd via the shared PP-OCRv5 singleton (minimum
+  confidence `0.85`), black-box masked, and written back as a flattened
+  image-only PDF with metadata stripped.
+  *(Known limitation: hybrid PDFs with mostly text plus a single scanned image
+  page do not yet trigger per-page OCR detection.)*
 - **`hash` mode uses salted SHA-256** (`[LABEL:<64 lowercase hex>]`,
   computing lowercase hex `sha256(salt + "\0" + value)`). It reuses the same
   salt source as prompt `replace` tokens: `AIDLP_HASH_SALT`, else `"hashSalt"`
