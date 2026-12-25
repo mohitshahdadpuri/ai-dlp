@@ -62,6 +62,10 @@ pub struct Detector {
     value_group: bool,
     validator: Option<Validator>,
     context: Option<KeywordContext>,
+    /// When true, the detector only runs if an active policy explicitly names
+    /// it with an enforcing action (`block`/`redact`/`replace`/`warn`); an
+    /// unmapped or `allow` policy leaves it off instead of failing closed.
+    opt_in: bool,
 }
 
 impl Detector {
@@ -243,11 +247,12 @@ impl TextDetectors {
 
             let context = entry.get("context").filter(|value| value.is_object())
                 .map(|value| KeywordContext::from_json(value, &name));
+            let opt_in = entry.get("optIn").and_then(Value::as_bool).unwrap_or(false);
 
             match Regex::new(pattern) {
                 Ok(re) => {
                     let value_group = re.capture_names().any(|group| group == Some("value"));
-                    detectors.push(Detector { name, placeholder, re, value_group, validator, context })
+                    detectors.push(Detector { name, placeholder, re, value_group, validator, context, opt_in })
                 }
                 Err(e) => skipped.push(format!("{name}: not a valid regex ({e})")),
             }
@@ -659,6 +664,19 @@ impl PolicyIndex {
         }
     }
 
+    /// True if `detector` is explicitly named by an active policy with an
+    /// enforcing action (`block`, `redact`, `replace`, or `warn`). Used to gate
+    /// `optIn` detectors so unmapped or `allow` policies leave them off.
+    pub fn is_explicitly_enabled(&self, detector: &str) -> bool {
+        match self.get(detector) {
+            Some(p) => {
+                p.status == "active"
+                    && matches!(p.action.as_str(), "block" | "redact" | "replace" | "warn")
+            }
+            None => false,
+        }
+    }
+
     /// True if `detector` is governed by an active `block` policy.
     pub fn is_blocked_detector(&self, detector: &str) -> bool {
         match self.get(detector) {
@@ -758,6 +776,9 @@ pub fn scan_with_llm(
     let mut hits: Vec<Hit> = Vec::new();
     for idx in detectors.set.matches(text).into_iter() {
         let det = &detectors.detectors[idx];
+        if det.opt_in && !policies.is_explicitly_enabled(&det.name) {
+            continue;
+        }
         for m in det.findings(text) {
             let Some(m) = det.validated(text, m) else {
                 continue;
@@ -1100,19 +1121,30 @@ fn policy_name(h: &Hit) -> Value {
     h.policy.as_ref().and_then(|p| p.name.clone()).map(Value::String).unwrap_or(Value::Null)
 }
 
+/// Lower-case hex SHA-256 of `salt + "\0" + value` (64 hex chars).
+/// Shared between prompt `replace` tokens and CLI/file `--mode hash`.
+pub fn salted_sha256_hex(value: &str, salt: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(salt.as_bytes());
+    h.update([0u8]);
+    h.update(value.as_bytes());
+    let digest = h.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 /// `[LABEL_ABC123]` — `placeholderFor()` from the server.
 ///
 /// Deterministic, so a value mentioned three times becomes one token three
 /// times and the model can still tell it is one thing. The salt keeps a bare
 /// six-hex digest from being reversed with a list of candidate values.
 pub fn placeholder_for(label: &str, value: &str, salt: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(salt.as_bytes());
-    h.update([0u8]);
-    h.update(value.as_bytes());
-    let digest = h.finalize();
-    let hex: String = digest.iter().take(3).map(|b| format!("{b:02X}")).collect();
-    format!("[{label}_{hex}]")
+    let hex = salted_sha256_hex(value, salt);
+    format!("[{label}_{}]", hex[..6].to_ascii_uppercase())
 }
 
 /// Byte offset -> UTF-16 index, for a known set of offsets, in one pass.
@@ -1404,13 +1436,91 @@ mod tests {
             ("560001", "PIN CODE", "Postal"),
             ("1234-56", "issuer identification number", "IIN"),
             ("A-1234567", "पासपोर्ट", "Passport"),
+            ("E3081560", "passport", "Passport"),
+            ("A12 34567", "passport number", "Passport"),
             ("ABC1234567", "Voter ID", "VoterID"),
+            ("LUV0081585", "voter id", "VoterID"),
         ] {
             assert!(patterns_of(&scan_shipped(candidate)).is_empty(), "{candidate}");
             assert_eq!(
                 patterns_of(&scan_shipped(&format!("{context}: {candidate}"))),
                 [detector],
             );
+        }
+    }
+
+    #[test]
+    fn shipped_stricter_india_ids_and_iban_reject_invalid_values() {
+        for bad in [
+            "3333 3333 3333",
+            "2000 1991 0002",
+            "passport: A0123456",
+            "passport: J946175O",
+            "voter id: ABC0000000",
+            "ZZ 12 AB 1234",
+            "MH 99 AB 1234",
+            "20 BH 1234 AB",
+            "22 BH 1234 IO",
+            "81 CD 1234",
+            "DE88370400440532013000",
+            "AB001234567890123",
+        ] {
+            let outcome = scan_shipped(bad);
+            assert!(patterns_of(&outcome).is_empty(), "{bad}: {}", outcome.json);
+        }
+        for (text, detector) in [
+            ("MH 12 AB 1234", "Vehicle"),
+            ("MH12AB1234", "Vehicle"),
+            ("DL 1C AB 1234", "Vehicle"),
+            ("22 BH 1234 AB", "Vehicle"),
+            ("77 CD 1234", "Vehicle"),
+            ("DE89370400440532013000", "International A/C"),
+            ("DE89 3704 0044 0532 0130 00", "International A/C"),
+        ] {
+            let outcome = scan_shipped(text);
+            assert_eq!(patterns_of(&outcome), [detector], "{text}: {}", outcome.json);
+        }
+    }
+
+    #[test]
+    fn optional_crypto_and_uuid_are_gated_by_policy() {
+        let detectors = TextDetectors::from_json_str(SHIPPED_PATTERNS).unwrap();
+        let samples = [
+            ("0x71C7656EC7ab88b098defB751B7401B5f6d8976F", "CRYPTO"),
+            ("112D2adLM3UKy4Z4giRbReR6gjWuvHUqB", "CRYPTO"),
+            ("bc1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysn4v0345", "CRYPTO"),
+            ("550e8400-e29b-41d4-a716-446655440000", "UUID"),
+        ];
+
+        // Unmapped or allow/inactive: must stay silent (never fail closed).
+        let unmapped = PolicyIndex::from_json(None);
+        let allowed = PolicyIndex::from_json(Some(&json!([
+            { "id": "p-crypto", "status": "active", "action": "allow", "detectors": ["CRYPTO"] },
+            { "id": "p-uuid", "status": "inactive", "action": "warn", "detectors": ["UUID"] }
+        ])));
+        for (value, _) in samples {
+            assert!(patterns_of(&scan(value, &detectors, &unmapped, "s")).is_empty(), "{value}");
+            assert!(patterns_of(&scan(value, &detectors, &allowed, "s")).is_empty(), "{value}");
+        }
+
+        // Explicitly enabled: detects valid crypto wallets and RFC UUIDs.
+        let enabled = PolicyIndex::from_json(Some(&json!([
+            { "id": "p-crypto", "status": "active", "action": "replace", "detectors": ["CRYPTO"] },
+            { "id": "p-uuid", "status": "active", "action": "replace", "detectors": ["UUID"] }
+        ])));
+        for (value, expected) in samples {
+            let outcome = scan(value, &detectors, &enabled, "s");
+            assert_eq!(patterns_of(&outcome), [expected], "{value}: {}", outcome.json);
+        }
+        // Invalid checksums / non-RFC UUID still rejected even when enabled.
+        for bad in [
+            "112D2adLM3UKy4Z4giRbReR6gjWuvHUqC",
+            "bc1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysn4v0346",
+            "deadbeef-dead-0ead-dead-deadbeefdead",
+            "550e8400-e29b-41d4-1716-446655440000", // invalid variant nibble
+        ] {
+            let outcome = scan(bad, &detectors, &enabled, "s");
+            assert!(!patterns_of(&outcome).iter().any(|p| p == "CRYPTO" || p == "UUID"), "{bad}: {}", outcome.json);
         }
     }
 

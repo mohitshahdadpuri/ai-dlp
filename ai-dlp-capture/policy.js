@@ -82,13 +82,16 @@
     'LegalAndContractual': 'block',
     'SecurityAndVulnerability': 'block',
 
-    // Off by default: these three match ordinary text. The SWIFT pattern is
-    // `[a-zA-Z]{4}[a-zA-Z]{2}[0-9a-zA-Z]{2}` — ANY eight-letter word, so
-    // "declined" is a hit. IIN and Postal match common digit runs. Left on,
-    // they redact normal prose. Fix the patterns server-side before enabling.
+    // Off by default: these match ordinary text or benign technical IDs.
+    // The SWIFT pattern is `[a-zA-Z]{4}[a-zA-Z]{2}[0-9a-zA-Z]{2}` — ANY
+    // eight-letter word, so "declined" is a hit. IIN and Postal match common
+    // digit runs. CRYPTO and UUID are marked `optIn: true` in patterns.json so
+    // they stay off until an active enforcing policy opts in.
     'SWIFT': 'allow',
     'IIN': 'allow',
-    'Postal': 'allow'
+    'Postal': 'allow',
+    'CRYPTO': 'allow',
+    'UUID': 'allow'
   };
 
   // ---- user override ----------------------------------------------------
@@ -122,7 +125,8 @@
     'CorporateStrategy': 'justify',
     'LegalAndContractual': 'justify',
     'SecurityAndVulnerability': 'never',
-    'SWIFT': 'allow', 'IIN': 'allow', 'Postal': 'allow'
+    'SWIFT': 'allow', 'IIN': 'allow', 'Postal': 'allow',
+    'CRYPTO': 'justify', 'UUID': 'allow'
   };
 
   const DEFAULTS = {

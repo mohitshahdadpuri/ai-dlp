@@ -49,7 +49,8 @@ aidlp-sanitizer/
    ```
 
    - **mask** → `****` (same visible length), **label** → `[EMAIL]`,
-     **hash** → `[EMAIL:9f1c…]` (stable pseudonym), **remove** → deletes it.
+     **hash** → `[EMAIL:<64 lowercase hex>]` (stable salted SHA-256 pseudonym),
+     **remove** → deletes it.
    - Detection reuses your `PatternSet` (regex + optional keyword lists). It
      re-runs the regexes to get exact spans (your stored matches don't carry
      byte offsets), then rewrites non-overlapping spans.
@@ -73,9 +74,13 @@ Two honest limitations:
   `1234F` in two `<w:t>` elements) can survive, because redaction happens per
   XML text node. Re-saving the source usually merges runs. For guaranteed office
   redaction you'd extract → redact → rebuild the document model (bigger change).
-- **`hash` mode uses FNV-1a**, a fast *non-cryptographic* hash — it hides the
-  value and lets equal values correlate, but isn't meant to resist brute-force on
-  low-entropy inputs. Swap in SHA-256 (add the `sha2` crate) if you need that.
+- **`hash` mode uses salted SHA-256** (`[LABEL:<64 lowercase hex>]`,
+  computing lowercase hex `sha256(salt + "\0" + value)`). It reuses the same
+  salt source as prompt `replace` tokens: `AIDLP_HASH_SALT`, else `"hashSalt"`
+  in `aidlp-host.json`, else a random salt generated once and persisted in
+  `%LOCALAPPDATA%\AIDLP\hash-salt` (`~/.local/share/AIDLP/hash-salt` on Unix).
+  Repeated values correlate deterministically under the same salt without
+  leaking the raw value. Never log or commit a salt.
 
 ## Build
 
@@ -340,7 +345,9 @@ never waits behind a file job.
   keyword lists are skipped (they score whole documents, they have no span).
   Each entry's `"detector"` is the name policies use (`PAN`, `CreditCard`,
   `EMAIL`, …); older files without it are mapped by label. Compiled once per
-  process and rebuilt when the file changes.
+  process and rebuilt when the file changes. Entries with `"optIn": true`
+  (currently `CRYPTO` and `UUID`) stay off unless an active policy explicitly
+  enables them with `block`, `redact`, `replace`, or `warn`.
 - Secret detectors (`ApiKey`, `JWT`, `PrivateKey`, `Password`) cover common
   provider key formats, JWTs, PEM private key blocks, `password=...` style
   pairs and passwords inside connection strings. A pattern with a

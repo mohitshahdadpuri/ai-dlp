@@ -1,6 +1,8 @@
 //! Checks for regex candidates. Separators affect neither the checksum nor the
 //! identifier length, and the caller keeps the original span for policy.
 
+use sha2::{Digest, Sha256};
+
 #[derive(Clone, Copy)]
 pub(crate) enum Validator {
     Verhoeff,
@@ -8,6 +10,10 @@ pub(crate) enum Validator {
     Imei,
     Gstin,
     Pan,
+    VoterId,
+    Vehicle,
+    Iban,
+    Crypto,
     /// A password or token value: drops prose ("Password: Required"),
     /// masks ("********") and references to a value kept elsewhere
     /// ("config.db.password", "DB_PASSWORD").
@@ -22,6 +28,10 @@ impl Validator {
             "luhn" => Self::Luhn,
             "gstin" => Self::Gstin,
             "pan" => Self::Pan,
+            "voterid" => Self::VoterId,
+            "vehicle" => Self::Vehicle,
+            "iban" => Self::Iban,
+            "crypto" => Self::Crypto,
             "secret" => Self::Secret,
             _ => return None,
         })
@@ -49,6 +59,10 @@ impl Validator {
             Self::Imei => bytes.len() == 15 && luhn(bytes),
             Self::Gstin => gstin(bytes),
             Self::Pan => pan(bytes),
+            Self::VoterId => voter_id(bytes),
+            Self::Vehicle => vehicle(bytes),
+            Self::Iban => iban(bytes),
+            Self::Crypto => crypto(bytes),
             Self::Secret => unreachable!("checked above"),
         }
     }
@@ -81,9 +95,14 @@ fn aadhaar(value: &[u8]) -> bool {
     value.len() == 12
         && matches!(value[0], b'2'..=b'9')
         && value.iter().all(u8::is_ascii_digit)
+        && !is_palindrome(value)
         && value.iter().rev().enumerate().fold(0, |check, (i, digit)| {
             MULTIPLY[check][PERMUTE[i % 8][usize::from(digit - b'0')]]
         }) == 0
+}
+
+fn is_palindrome(value: &[u8]) -> bool {
+    value.iter().eq(value.iter().rev())
 }
 
 fn luhn(value: &[u8]) -> bool {
@@ -175,6 +194,265 @@ fn gstin(value: &[u8]) -> bool {
     sum.is_multiple_of(36)
 }
 
+/// Indian Voter ID (EPIC): 3 uppercase letters + 7 digits, not all zeros.
+/// Accepts the full `A-Z` range in position 2 because live ECI series and
+/// eval fixtures include letters outside older narrow subsets (e.g. `U`, `E`).
+fn voter_id(value: &[u8]) -> bool {
+    value.len() == 10
+        && value[..3].iter().all(u8::is_ascii_uppercase)
+        && value[3..].iter().all(u8::is_ascii_digit)
+        && value[3..].iter().any(|&b| b != b'0')
+}
+
+/// Valid Indian state/UT RTO district number ranges (current + legacy codes).
+/// Ranges avoid dropping district 21 and cover newer Telangana (`TG`) and
+/// Maharashtra (`MH` up to 58) allocations.
+fn valid_state_rto_district(state: &[u8], district: u16) -> bool {
+    let range = match state {
+        b"AN" => 1..=1,
+        b"AP" => 1..=40,
+        b"AR" => 1..=22,
+        b"AS" => 1..=34,
+        b"BR" => 1..=56,
+        b"CG" | b"CT" => 1..=30,
+        b"CH" => 1..=4,
+        b"DD" | b"DH" => 1..=3,
+        b"DL" => 1..=14,
+        b"DN" => 1..=9,
+        b"GA" => 1..=12,
+        b"GJ" => 1..=39,
+        b"HP" | b"HR" | b"KL" | b"PB" | b"TN" => 1..=99,
+        b"JH" => 1..=24,
+        b"JK" => 1..=22,
+        b"KA" | b"MP" => 1..=71,
+        b"LA" => 1..=2,
+        b"LD" => 1..=9,
+        b"MH" => 1..=58,
+        b"ML" | b"NL" => 1..=10,
+        b"MN" => 1..=7,
+        b"MZ" | b"SK" | b"TR" => 1..=8,
+        b"OD" => 1..=35,
+        b"OR" => 1..=31,
+        b"PY" => 1..=5,
+        b"RJ" => 1..=59,
+        b"TG" | b"TS" => 1..=38,
+        b"UA" | b"UK" | b"UL" | b"UT" => 1..=20,
+        b"UP" => 11..=96,
+        b"WB" => 1..=98,
+        _ => return false,
+    };
+    range.contains(&district)
+}
+
+fn valid_diplomatic_mission(code: u16) -> bool {
+    const HIGH_MISSION_CODES: &[u16] = &[
+        84, 85, 89, 93, 94, 95, 97, 98, 99, 102, 104, 105, 106, 109, 111, 112,
+        113, 117, 119, 120, 121, 122, 123, 125, 126, 128, 133, 134, 135, 137,
+        141, 145, 147, 149, 152, 153, 155, 156, 157, 159, 160,
+    ];
+    (1..=80).contains(&code) || HIGH_MISSION_CODES.contains(&code)
+}
+
+fn parse_ascii_u16(bytes: &[u8]) -> Option<u16> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// Indian vehicle registration validator covering:
+/// - BH-series: `YY BH #### XX` (`YY` in 21..=99, `####` != 0000, no I/O)
+/// - Diplomatic: `NNN (CD|CC|UN) ####` (valid mission code, number starts 1-9)
+/// - Standard state + RTO district: `SS D[D] S{1,3} ####` (`####` != 0000)
+fn vehicle(value: &[u8]) -> bool {
+    // 1. BH-series: 10 compact chars (e.g. 22BH1234AB)
+    if value.len() == 10 && &value[2..4] == b"BH" {
+        let Some(year) = parse_ascii_u16(&value[..2]) else {
+            return false;
+        };
+        let Some(num) = parse_ascii_u16(&value[4..8]) else {
+            return false;
+        };
+        let valid_series = value[8..10]
+            .iter()
+            .all(|&b| b.is_ascii_uppercase() && b != b'I' && b != b'O');
+        return (21..=99).contains(&year) && num > 0 && valid_series;
+    }
+
+    // 2. Diplomatic: 1-3 digit mission code + CD/CC/UN + 1-4 digits (first 1-9)
+    let digit_prefix_len = value.iter().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=3).contains(&digit_prefix_len) && value.len() >= digit_prefix_len + 3 {
+        let code = &value[digit_prefix_len..digit_prefix_len + 2];
+        let rest = &value[digit_prefix_len + 2..];
+        if matches!(code, b"CD" | b"CC" | b"UN")
+            && (1..=4).contains(&rest.len())
+            && matches!(rest[0], b'1'..=b'9')
+            && rest.iter().all(u8::is_ascii_digit)
+        {
+            return parse_ascii_u16(rest).is_some()
+                && parse_ascii_u16(&value[..digit_prefix_len]).is_some_and(valid_diplomatic_mission);
+        }
+        return false;
+    }
+
+    // 3. Standard state + RTO district + 1-3 series letters + 4 digits
+    if value.len() < 8 || value.len() > 11 {
+        return false;
+    }
+    let state = &value[..2];
+    if !state.iter().all(u8::is_ascii_uppercase) {
+        return false;
+    }
+    let reg_digits = &value[value.len() - 4..];
+    let Some(reg_num) = parse_ascii_u16(reg_digits) else {
+        return false;
+    };
+    if reg_num == 0 {
+        return false;
+    }
+    let mid = &value[2..value.len() - 4];
+    let rto_len = mid.iter().take_while(|b| b.is_ascii_digit()).count();
+    if !(1..=2).contains(&rto_len) {
+        return false;
+    }
+    let series = &mid[rto_len..];
+    if !(1..=3).contains(&series.len()) || !series.iter().all(u8::is_ascii_uppercase) {
+        return false;
+    }
+    parse_ascii_u16(&mid[..rto_len]).is_some_and(|d| valid_state_rto_district(state, d))
+}
+
+/// ISO 13616 / ISO 7064 mod-97-10 IBAN check.
+fn iban(value: &[u8]) -> bool {
+    if !(15..=34).contains(&value.len()) {
+        return false;
+    }
+    if !value[..2].iter().all(u8::is_ascii_uppercase)
+        || !value[2..4].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let check_digits = parse_ascii_u16(&value[2..4]).unwrap_or(0);
+    if !(2..=98).contains(&check_digits) {
+        return false;
+    }
+    let mut rem: u32 = 0;
+    for &b in value[4..].iter().chain(value[..4].iter()) {
+        if b.is_ascii_digit() {
+            rem = (rem * 10 + u32::from(b - b'0')) % 97;
+        } else {
+            let upper = b.to_ascii_uppercase();
+            if !upper.is_ascii_uppercase() {
+                return false;
+            }
+            let digit_val = u32::from(upper - b'A') + 10;
+            rem = (rem * 100 + digit_val) % 97;
+        }
+    }
+    rem == 1
+}
+
+/// Crypto wallet address check:
+/// - EVM hex (`0x` + 40 hex chars)
+/// - Bitcoin Base58Check P2PKH/P2SH (double SHA-256 4-byte checksum)
+/// - Bitcoin Bech32/Bech32m SegWit/Taproot (`bc1...`, BIP-173 / BIP-350 checksum)
+fn crypto(value: &[u8]) -> bool {
+    if value.len() == 42
+        && value[0] == b'0'
+        && (value[1] == b'x' || value[1] == b'X')
+        && value[2..].iter().all(u8::is_ascii_hexdigit)
+    {
+        return true;
+    }
+    if matches!(value.first(), Some(b'1' | b'3')) && (26..=35).contains(&value.len()) {
+        return btc_base58check(value);
+    }
+    if value.len() >= 14 && value.len() <= 90 {
+        let lower_bc1 = value.starts_with(b"bc1");
+        let upper_bc1 = value.starts_with(b"BC1");
+        if (lower_bc1 || upper_bc1) && value.iter().all(|b| {
+            if lower_bc1 { !b.is_ascii_uppercase() } else { !b.is_ascii_lowercase() }
+        }) {
+            return btc_bech32(value);
+        }
+    }
+    false
+}
+
+fn btc_base58check(input: &[u8]) -> bool {
+    const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut bytes = vec![0u8];
+    for &c in input {
+        let Some(digit) = ALPHABET.iter().position(|&a| a == c) else {
+            return false;
+        };
+        let mut carry = digit as u32;
+        for b in bytes.iter_mut().rev() {
+            carry += u32::from(*b) * 58;
+            *b = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.insert(0, (carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let leading_ones = input.iter().take_while(|&&c| c == b'1').count();
+    let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+    let mut decoded = vec![0u8; leading_ones];
+    decoded.extend_from_slice(&bytes[start..]);
+    if decoded.len() != 25 || !matches!(decoded[0], 0x00 | 0x05) {
+        return false;
+    }
+    let first = Sha256::digest(&decoded[..21]);
+    let second = Sha256::digest(first);
+    second[..4] == decoded[21..25]
+}
+
+fn btc_bech32(input: &[u8]) -> bool {
+    const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    const GEN: [u32; 5] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+    let data: Option<Vec<u8>> = input[3..]
+        .iter()
+        .map(|b| {
+            let low = b.to_ascii_lowercase();
+            CHARSET.iter().position(|&c| c == low).map(|i| i as u8)
+        })
+        .collect();
+    let Some(data) = data else {
+        return false;
+    };
+    if data.len() < 7 {
+        return false;
+    }
+    let witver = data[0];
+    if witver > 16 {
+        return false;
+    }
+    // Check witness program byte length bounds per BIP-141/BIP-350.
+    let prog_bits = (data.len() - 7) * 5;
+    let prog_bytes = prog_bits / 8;
+    if !(2..=40).contains(&prog_bytes) || (witver == 0 && prog_bytes != 20 && prog_bytes != 32) {
+        return false;
+    }
+    // Expand HRP "bc": [98>>5, 99>>5, 0, 98&31, 99&31] = [3, 3, 0, 2, 3].
+    let mut chk: u32 = 1;
+    for v in [3u8, 3, 0, 2, 3].into_iter().chain(data) {
+        let top = chk >> 25;
+        chk = ((chk & 0x01ff_ffff) << 5) ^ u32::from(v);
+        for (i, &g) in GEN.iter().enumerate() {
+            if ((top >> i) & 1) != 0 {
+                chk ^= g;
+            }
+        }
+    }
+    if witver == 0 {
+        chk == 1
+    } else {
+        chk == 0x2bc8_30a3
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +519,124 @@ mod tests {
                            "config.db.password", "process.env.DB_PASSWORD", "DB_PASSWORD",
                            "API_KEY", "12345", "hidden"] {
             assert!(!Validator::Secret.accepts(not_secret), "{not_secret}");
+        }
+    }
+
+    #[test]
+    fn aadhaar_rejects_palindromes_even_when_verhoeff_passes() {
+        for pal in [
+            "333333333333",
+            "3333 3333 3333",
+            "6666-6666-6666",
+            "9999/9999/9999",
+            "200009900002",
+            "2000 1991 0002",
+            "2000.1991.0002",
+        ] {
+            assert!(!Validator::Verhoeff.accepts(pal), "{pal} should be rejected as palindrome");
+        }
+        for valid in ["234567890124", "2345 6789 0124", "973700998744", "3001 3676 1457"] {
+            assert!(Validator::Verhoeff.accepts(valid), "{valid} should remain valid");
+        }
+    }
+
+    #[test]
+    fn voter_id_accepts_valid_epic_and_rejects_all_zero_serial() {
+        for ok in ["ABC1234567", "LUV0081585", "JET7711342", "FUY3481845", "ARX8293827", "ASG4609523", "OKY8801670"] {
+            assert!(Validator::VoterId.accepts(ok), "{ok}");
+        }
+        for bad in ["ABC0000000", "AB12345678", "abc1234567", "ABCD123456", "ARX829382l"] {
+            assert!(!Validator::VoterId.accepts(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn vehicle_accepts_standard_bh_and_diplomatic_and_rejects_invalid_codes() {
+        for ok in [
+            "MH 12 AB 1234",
+            "MH12AB1234",
+            "MH-12-AB-1234",
+            "MH 58 AB 1234",
+            "DL 1C AB 1234",
+            "DL 01 C AA 1234",
+            "DL14CA1234",
+            "KA 05 M 1234",
+            "AP 21 AB 1234",
+            "TG 09 AB 1234",
+            "TS 09 AB 1234",
+            "UP 11 AA 0001",
+            "22 BH 1234 AB",
+            "22BH1234AB",
+            "30-BH-5678-CD",
+            "77 CD 1234",
+            "102CC12",
+            "42 UN 5",
+            "160 CD 99",
+        ] {
+            assert!(Validator::Vehicle.accepts(ok), "{ok}");
+        }
+        for bad in [
+            "ZZ 12 AB 1234", // unknown state
+            "MH 99 AB 1234", // out-of-range RTO district for MH
+            "CH 05 AB 1234", // CH only has 01..=04
+            "UP 05 AB 1234", // UP starts at 11
+            "MH 12 AB 0000", // zero registration digits
+            "20 BH 1234 AB", // year before BH rollout (2021)
+            "22 BH 0000 AB", // zero BH number
+            "22 BH 1234 IO", // forbidden I/O letters in BH
+            "81 CD 1234",    // invalid mission code
+            "999 UN 12",     // out-of-range mission code
+            "77 CD 0",       // zero diplomatic number
+            "77 CD 0123",    // leading zero diplomatic number
+        ] {
+            assert!(!Validator::Vehicle.accepts(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn iban_checks_mod97_and_length() {
+        for ok in [
+            "DE89370400440532013000",
+            "DE89 3704 0044 0532 0130 00",
+            "GB82WEST12345698765432",
+            "GB82 WEST 1234 5698 7654 32",
+            "FR7630006000011234567890189",
+            "NO9386011117947",
+            "AE070331234567890123456",
+        ] {
+            assert!(Validator::Iban.accepts(ok), "{ok}");
+        }
+        for bad in [
+            "DE88370400440532013000",
+            "GB83WEST12345698765432",
+            "AB001234567890123",
+            "DE99370400440532013000",
+            "DE89370400440",
+        ] {
+            assert!(!Validator::Iban.accepts(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn crypto_validates_evm_base58check_and_bech32() {
+        for ok in [
+            "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+            "112D2adLM3UKy4Z4giRbReR6gjWuvHUqB",
+            "31nM1WuowNDzocNxPPW9NQWJEtwWpjfcLj",
+            "bc1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysn4v0345",
+            "bc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sg5tmnz",
+        ] {
+            assert!(Validator::Crypto.accepts(ok), "{ok}");
+        }
+        for bad in [
+            "0x71C7656EC7ab88b098defB751B7401B5f6d8976",   // too short
+            "0x71C7656EC7ab88b098defB751B7401B5f6d8976G",  // non-hex
+            "112D2adLM3UKy4Z4giRbReR6gjWuvHUqC",           // bad Base58Check
+            "31nM1WuowNDzocNxPPW9NQWJEtwWpjfcLk",          // bad Base58Check
+            "bc1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysn4v0346",  // bad Bech32 checksum
+            "bc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sg5tmn0", // bad Bech32m
+        ] {
+            assert!(!Validator::Crypto.accepts(bad), "{bad}");
         }
     }
 }
