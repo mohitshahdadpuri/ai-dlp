@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
+use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
 use oar_ocr::{
     oarocr::OAROCRBuilder,
     utils::load_image,
@@ -356,6 +356,25 @@ pub struct ClassificationResult {
     pub sample_text: String, // the extracted chunk used for the overall classification score
 }
 
+/// Process-wide ONNX Runtime environment shared by `ort` (GLiNER), `fastembed` (MiniLM),
+/// and `oar-ocr` (PP-OCRv5). ONNX Runtime allows only one environment per process.
+static ORT_ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+
+pub(crate) fn ort_environment() -> Result<ort::environment::Environment> {
+    ORT_ENV
+        .get_or_init(|| {
+            let env = ort::init()
+                .build()
+                .map_err(|e| format!("init ONNX Runtime environment: {e}"))?;
+            // Register the same handle with oar-ocr before it builds any OCR session.
+            oar_ocr::core::inference::set_ort_environment(env.clone())
+                .map_err(|e| format!("register ONNX Runtime environment with oar-ocr: {e}"))?;
+            Ok(env)
+        })
+        .clone()
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 /// Global lazy-initialised embedding model.
 /// Loaded once on first use, shared across all scans in the process.
 static EMBEDDING_MODEL: OnceLock<Arc<Mutex<TextEmbedding>>> = OnceLock::new();
@@ -372,7 +391,8 @@ fn get_embedding_model() -> Result<Arc<Mutex<TextEmbedding>>> {
     }
 
     let model = TextEmbedding::try_new(
-        InitOptions::new(EmbeddingModel::AllMiniLML6V2)
+        TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
+            .with_environment(ort_environment()?)
             .with_show_download_progress(false),
     )
     .context("Failed to initialise fastembed AllMiniLML6V2 model")?;
@@ -998,9 +1018,38 @@ fn extract_doc_text(path: &Path) -> Result<String> {
 ///     (full extraction requires native libs). Fall back to entry-name scan.
 ///
 /// Returns a single text block with all extracted content.
-fn extract_archive_text(path: &Path) -> Result<String> {
-    use std::io::Read;
+const MAX_ZIP_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ARCHIVE_TEXT_ENTRY_BYTES: u64 = 5 * 1024 * 1024;
 
+/// Read a single ZIP entry without trusting the header's declared size.
+/// Stops at `min(entry_limit, *remaining_budget) + 1` bytes to defeat zip bombs.
+fn read_zip_entry_capped<R: std::io::Read>(
+    reader: R,
+    entry_name: &str,
+    entry_limit: u64,
+    remaining_budget: &mut u64,
+) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let limit = entry_limit.min(*remaining_budget);
+    let mut buf = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .with_context(|| format!("read zip entry '{}'", entry_name))?;
+    if buf.len() as u64 > limit {
+        bail!(
+            "zip entry '{}' exceeds decompressed size limit ({} bytes; remaining archive budget {} bytes)",
+            entry_name,
+            entry_limit,
+            *remaining_budget
+        );
+    }
+    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
+    Ok(buf)
+}
+
+fn extract_archive_text(path: &Path) -> Result<String> {
     let ext = path.extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
@@ -1015,22 +1064,31 @@ fn extract_archive_text(path: &Path) -> Result<String> {
                 .with_context(|| format!("Cannot open archive '{}'", path.display()))?;
             let mut archive = zip::ZipArchive::new(file)
                 .with_context(|| format!("Cannot read ZIP archive '{}'", path.display()))?;
+            let mut remaining_budget = MAX_ZIP_TOTAL_BYTES;
 
             for i in 0..archive.len() {
                 let mut entry = match archive.by_index(i) {
                     Ok(e)  => e,
                     Err(_) => continue,
                 };
-                let entry_name = entry.name().to_string();
+                let entry_name = match entry.name() {
+                    Ok(n) => n.into_owned(),
+                    Err(_) => continue,
+                };
                 // Always include the entry path — filenames may contain sensitive info
                 text.push_str(&entry_name);
                 text.push('\n');
 
-                // Also read text-like entries
-                if is_text_entry(&entry_name) && entry.size() < 5 * 1024 * 1024 {
-                    let mut buf = String::new();
-                    if entry.read_to_string(&mut buf).is_ok() {
-                        text.push_str(&buf);
+                // Also read text-like entries (verify actual decompressed bytes, never trust header)
+                if is_text_entry(&entry_name) && entry.size() < MAX_ARCHIVE_TEXT_ENTRY_BYTES {
+                    let buf = read_zip_entry_capped(
+                        &mut entry,
+                        &entry_name,
+                        MAX_ARCHIVE_TEXT_ENTRY_BYTES,
+                        &mut remaining_budget,
+                    )?;
+                    if let Ok(s) = String::from_utf8(buf) {
+                        text.push_str(&s);
                         text.push('\n');
                     }
                 }
@@ -1199,7 +1257,7 @@ fn extract_pdf_text(path: &Path) -> Result<(String, bool)> {
             // stream (PDF 1.5, so most things) comes back from it as "Invalid
             // file trailer".
             //
-            // This crate already depends on lopdf 0.45 for the redaction pass
+            // This crate already depends on lopdf 0.48 for the redaction pass
             // itself, so the second opinion costs nothing, and the cost of not
             // asking is high: a refusal here is a file the gate reports as
             // unscannable and, under the default policy, sends anyway.
@@ -1311,15 +1369,18 @@ fn extract_xlsx_text(path: &Path) -> Result<String> {
 // ---------------------------------------------------------------------------
 
 fn extract_images_from_zip(path: &Path, media_prefix: &str) -> Result<Vec<(String, Vec<u8>)>> {
-    use std::io::Read;
     let file = fs::File::open(path)
         .with_context(|| format!("Cannot open '{}'", path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("Cannot read ZIP '{}'", path.display()))?;
     let mut images = Vec::new();
+    let mut remaining_budget = MAX_ZIP_TOTAL_BYTES;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .with_context(|| format!("invalid zip entry name at index {}", i))?
+            .into_owned();
         if name.starts_with(media_prefix) {
             let ext = Path::new(&name)
                 .extension()
@@ -1329,8 +1390,12 @@ fn extract_images_from_zip(path: &Path, media_prefix: &str) -> Result<Vec<(Strin
             if matches!(ext.as_str(),
                 "jpg" | "jpeg" | "png" | "bmp" | "tiff" | "tif" | "webp" | "gif")
             {
-                let mut buf = Vec::new();
-                entry.read_to_end(&mut buf)?;
+                let buf = read_zip_entry_capped(
+                    &mut entry,
+                    &name,
+                    MAX_ZIP_ENTRY_BYTES,
+                    &mut remaining_budget,
+                )?;
                 images.push((name, buf));
             }
         }
@@ -1363,7 +1428,7 @@ fn ocr_image_bytes(
     let result = (|| -> Result<Vec<OcrRegion>> {
         let img = load_image(&tmp_path)
             .with_context(|| format!("Cannot load embedded image '{}'", name))?;
-        let results = ocr.predict(vec![img]).context("OCR inference failed")?;
+        let results = ocr.predict(&[img]).context("OCR inference failed")?;
         if sleep_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
         }
@@ -1434,7 +1499,7 @@ fn ocr_scanned_pdf(
             Ok(i)  => i,
             Err(e) => { eprintln!("Warning: page {}: {}", page_idx + 1, e); continue; }
         };
-        let results = ocr.predict(vec![img]).context("OCR inference failed")?;
+        let results = ocr.predict(&[img]).context("OCR inference failed")?;
         // Sleep between pages to give the OS breathing room
         if sleep_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
@@ -1929,6 +1994,7 @@ fn apply_low_priority() {
 // ---------------------------------------------------------------------------
 
 fn build_ocr_from_paths(det: &Path, rec: &Path, dict: &Path) -> Result<oar_ocr::oarocr::OAROCR> {
+    let _ = ort_environment()?;
     OAROCRBuilder::new(
         det.to_str().context("invalid det_model path")?,
         rec.to_str().context("invalid rec_model path")?,
@@ -2394,7 +2460,7 @@ fn scan_file(
             let ocr_handle = need_ocr(ocr)?;
             let img = load_image(file)
                 .with_context(|| format!("Failed to load '{}'", file.display()))?;
-            let results = ocr_handle.predict(vec![img]).context("OCR inference failed")?;
+            let results = ocr_handle.predict(&[img]).context("OCR inference failed")?;
             maybe_sleep(ocr_sleep_ms);
             let regions: Vec<OcrRegion> = results.into_iter().next()
                 .map(|r| r.text_regions.into_iter().enumerate()
@@ -2945,6 +3011,7 @@ fn print_scan_json(result: &ScanResult) {
 // ---------------------------------------------------------------------------
 
 fn run_ocr(image_paths: &[PathBuf], args: &OcrArgs, quiet: bool) -> Result<()> {
+    let _ = ort_environment()?;
     let mut builder = OAROCRBuilder::new(
         args.det_model.to_str().context("invalid det_model path")?,
         args.rec_model.to_str().context("invalid rec_model path")?,
@@ -2973,7 +3040,7 @@ fn run_ocr(image_paths: &[PathBuf], args: &OcrArgs, quiet: bool) -> Result<()> {
         loaded.push(img);
     }
     if !quiet { eprintln!("Running OCR on {} image(s)…", loaded.len()); }
-    let results = ocr.predict(loaded).context("OCR inference failed")?;
+    let results = ocr.predict(&loaded).context("OCR inference failed")?;
     match args.output {
         OutputFormat::Text    => print_text(&results, image_paths, args.min_confidence),
         OutputFormat::Verbose => print_verbose(&results, image_paths, args.min_confidence),
@@ -3458,8 +3525,6 @@ fn sanitize_ooxml_file(
     mask_char: char,
     include_keywords: bool,
 ) -> Result<SanitizeOutcome> {
-    use std::io::Read;
-
     let in_file =
         fs::File::open(input).with_context(|| format!("open '{}'", input.display()))?;
     let mut archive = zip::ZipArchive::new(in_file)
@@ -3469,26 +3534,32 @@ fn sanitize_ooxml_file(
         fs::File::create(output).with_context(|| format!("create '{}'", output.display()))?;
     let mut writer = zip::write::ZipWriter::new(out_file);
 
-    // NOTE: on the `zip` crate >= 2.0 replace this with
-    //       `zip::write::SimpleFileOptions::default()`.
-    let options =
-        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
 
     let mut total = 0usize;
     let mut matched_detectors: Vec<String> = Vec::new();
     let mut clf_sample = String::new();
+    let mut remaining_budget = MAX_ZIP_TOTAL_BYTES;
 
     for i in 0..archive.len() {
         let (name, is_dir, buf) = {
             let mut entry = archive
                 .by_index(i)
                 .with_context(|| format!("read zip entry {}", i))?;
-            let name = entry.name().to_string();
+            let name = entry
+                .name()
+                .with_context(|| format!("invalid zip entry name at index {}", i))?
+                .into_owned();
             if name.ends_with('/') {
                 (name, true, Vec::new())
             } else {
-                let mut b = Vec::new();
-                entry.read_to_end(&mut b)?;
+                let b = read_zip_entry_capped(
+                    &mut entry,
+                    &name,
+                    MAX_ZIP_ENTRY_BYTES,
+                    &mut remaining_budget,
+                )?;
                 (name, false, b)
             }
         };
@@ -4963,7 +5034,7 @@ fn b64_decode(s: &str) -> Result<Vec<u8>> {
 // ---- PDF (text-layer redaction, verified-or-refused) -----------------------
 //
 // Requires the `lopdf` crate. Add to Cargo.toml:
-//     lopdf = "0.34"
+//     lopdf = "0.48"
 //
 // Approach: rewrite the string operands of text-show operators (Tj, TJ, ', ")
 // in every page content stream. Then re-extract the text and re-run detection;
@@ -5154,8 +5225,6 @@ fn sanitize_zip_file(
     include_keywords: bool,
     archive_unsupported: ArchiveUnsupported,
 ) -> Result<SanitizeOutcome> {
-    use std::io::Read;
-
     let in_file =
         fs::File::open(input).with_context(|| format!("open '{}'", input.display()))?;
     let mut archive = zip::ZipArchive::new(in_file)
@@ -5164,25 +5233,32 @@ fn sanitize_zip_file(
     let out_file =
         fs::File::create(output).with_context(|| format!("create '{}'", output.display()))?;
     let mut writer = zip::write::ZipWriter::new(out_file);
-    // NOTE: on the `zip` crate >= 2.0 use `zip::write::SimpleFileOptions::default()`.
-    let options =
-        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
 
     let mut total = 0usize;
     let mut passed_through: Vec<SkippedEntry> = Vec::new();
     let mut matched_detectors: Vec<String> = Vec::new();
+    let mut remaining_budget = MAX_ZIP_TOTAL_BYTES;
 
     for i in 0..archive.len() {
         let (name, is_dir, buf) = {
             let mut entry = archive
                 .by_index(i)
                 .with_context(|| format!("read zip entry {}", i))?;
-            let name = entry.name().to_string();
+            let name = entry
+                .name()
+                .with_context(|| format!("invalid zip entry name at index {}", i))?
+                .into_owned();
             if name.ends_with('/') {
                 (name, true, Vec::new())
             } else {
-                let mut b = Vec::new();
-                entry.read_to_end(&mut b)?;
+                let b = read_zip_entry_capped(
+                    &mut entry,
+                    &name,
+                    MAX_ZIP_ENTRY_BYTES,
+                    &mut remaining_budget,
+                )?;
                 (name, false, b)
             }
         };
@@ -5519,7 +5595,7 @@ mod archive_tests {
         let path = dir.join(format!("aidlp_test_{}.zip", uuid_simple()));
         let file = fs::File::create(&path).unwrap();
         let mut w = zip::write::ZipWriter::new(file);
-        let opts = zip::write::FileOptions::default()
+        let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
 
         w.start_file("docs/notes.txt", opts).unwrap();
@@ -5727,5 +5803,68 @@ mod archive_tests {
         let (_, n_enabled, dets) = sanitize_text_with_detectors(sample, &enabled, RedactMode::Mask, '*', false);
         assert_eq!(n_enabled, 1);
         assert_eq!(dets, vec!["UUID".to_string()]);
+    }
+
+    #[test]
+    fn zip_entry_cap_enforces_per_entry_and_total_budget() {
+        let mut budget = 100u64;
+        // Fits within both entry limit and remaining budget.
+        let ok = read_zip_entry_capped(std::io::Cursor::new(vec![b'a'; 60]), "a.txt", 80, &mut budget).unwrap();
+        assert_eq!(ok.len(), 60);
+        assert_eq!(budget, 40);
+
+        // Exceeds per-entry limit even if budget allows more (boundary: limit + 1).
+        let mut budget2 = 100u64;
+        let err = read_zip_entry_capped(std::io::Cursor::new(vec![b'b'; 51]), "big.txt", 50, &mut budget2).unwrap_err();
+        assert!(err.to_string().contains("big.txt"), "{err:#}");
+        assert!(err.to_string().contains("exceeds decompressed size limit"), "{err:#}");
+        assert_eq!(budget2, 100, "failed read must not corrupt budget");
+
+        // Exceeds remaining total archive budget across multiple entries.
+        let err = read_zip_entry_capped(std::io::Cursor::new(vec![b'c'; 41]), "second.txt", 80, &mut budget).unwrap_err();
+        assert!(err.to_string().contains("second.txt"), "{err:#}");
+        assert_eq!(budget, 40);
+
+        // Exact boundary (equal to remaining budget) succeeds and zeroes remaining budget.
+        let ok2 = read_zip_entry_capped(std::io::Cursor::new(vec![b'd'; 40]), "exact.txt", 80, &mut budget).unwrap();
+        assert_eq!(ok2.len(), 40);
+        assert_eq!(budget, 0);
+    }
+
+    #[test]
+    fn sanitize_zip_rejects_oversized_compressed_entry() {
+        let dir = std::env::temp_dir();
+        let input = dir.join(format!("aidlp_bomb_test_{}.zip", uuid_simple()));
+        let output = dir.join(format!("aidlp_bomb_out_{}.zip", uuid_simple()));
+        {
+            let file = fs::File::create(&input).unwrap();
+            let mut w = zip::write::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("bomb.txt", opts).unwrap();
+            // Write 32 MiB + 1 KiB of zeros (compresses to ~32 KiB on disk).
+            let chunk = vec![0u8; 1024 * 1024];
+            for _ in 0..32 {
+                w.write_all(&chunk).unwrap();
+            }
+            w.write_all(&[0u8; 1024]).unwrap();
+            w.finish().unwrap();
+        }
+        let err = sanitize_zip_file(
+            &input,
+            &output,
+            &patterns(),
+            RedactMode::Mask,
+            '*',
+            false,
+            ArchiveUnsupported::Skip,
+        )
+        .unwrap_err();
+        let _ = fs::remove_file(&input);
+        let _ = fs::remove_file(&output);
+        assert!(
+            err.to_string().contains("exceeds decompressed size limit"),
+            "{err:#}"
+        );
     }
 }

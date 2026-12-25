@@ -46,6 +46,8 @@ Write-Host ''
 
 # --- files -----------------------------------------------------------------
 Check "$ExeName" (Has $ExeName)
+$strayDlls = @(Get-ChildItem -LiteralPath $Path -File -Filter '*.dll' -ErrorAction SilentlyContinue)
+Check 'no stray DLLs (static CRT)' ($strayDlls.Count -eq 0) $(if ($strayDlls.Count) { 'found: ' + (($strayDlls | ForEach-Object { $_.Name }) -join ', ') } else { '' })
 Check 'patterns.json' (Has 'patterns.json')
 Check 'aidlp-host.json' (Has 'aidlp-host.json')
 foreach ($f in 'pp-ocrv5_mobile_det.onnx', 'pp-ocrv5_mobile_rec.onnx', 'ppocrv5_dict.txt') {

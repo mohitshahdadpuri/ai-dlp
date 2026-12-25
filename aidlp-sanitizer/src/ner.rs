@@ -513,7 +513,7 @@ impl Model {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         tokenizer.with_padding(None);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        let session = Session::builder()
+        let session = Session::builder(&crate::ort_environment()?)
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .with_intra_threads(threads)
             .map_err(|e| anyhow::anyhow!("{e}"))?
