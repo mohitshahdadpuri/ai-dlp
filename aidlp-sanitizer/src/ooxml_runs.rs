@@ -554,6 +554,7 @@ pub(crate) fn redact_ooxml_runs_with_detectors(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RegexPattern;
     use regex::{Regex, RegexSet};
 
     fn test_patterns() -> PatternSet {
@@ -566,11 +567,19 @@ mod tests {
                 r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b",
             ),
         ];
-        let patterns: Vec<(String, String, Regex, bool)> = raw
+        let patterns: Vec<RegexPattern> = raw
             .iter()
-            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap(), false))
+            .map(|(l, d, p)| RegexPattern {
+                label: l.to_string(),
+                detector: d.to_string(),
+                re: Regex::new(p).unwrap(),
+                value_group: false,
+                validator: None,
+                min_entropy: None,
+                opt_in: false,
+            })
             .collect();
-        let set = RegexSet::new(patterns.iter().map(|(_, _, r, _)| r.as_str())).unwrap();
+        let set = RegexSet::new(patterns.iter().map(|p| p.re.as_str())).unwrap();
         PatternSet {
             set,
             patterns,
