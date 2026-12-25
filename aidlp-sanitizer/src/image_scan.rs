@@ -10,8 +10,15 @@ use std::{
 };
 
 const MAX_BYTES: usize = 20 * 1024 * 1024;
-const MAX_PIXELS: u64 = 20_000_000;
+pub(crate) const MAX_PIXELS: u64 = 20_000_000;
 static OCR: OnceLock<Mutex<oar_ocr::oarocr::OAROCR>> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+pub(crate) struct OcrBox {
+    pub(crate) text: String,
+    pub(crate) confidence: f32,
+    pub(crate) rect: (u32, u32, u32, u32),
+}
 
 #[derive(Debug)]
 struct Region {
@@ -51,13 +58,78 @@ pub fn is_image(path: &Path) -> bool {
         .is_some_and(|n| image::guess_format(&header[..n]).is_ok())
 }
 
-fn paint(img: &mut RgbImage, rect: (u32, u32, u32, u32)) {
+pub(crate) fn paint(img: &mut RgbImage, rect: (u32, u32, u32, u32)) {
     let (x0, y0, x1, y1) = rect;
     for y in y0.saturating_sub(4)..y1.saturating_add(4).min(img.height()) {
         for x in x0.saturating_sub(4)..x1.saturating_add(4).min(img.width()) {
             img.put_pixel(x, y, Rgb([0, 0, 0]));
         }
     }
+}
+
+/// Run the shared in-process PP-OCRv5 singleton over an opaque RGB raster and
+/// validate bounding-box geometry. Callers enforce their own empty/confidence
+/// fail-closed policy.
+pub(crate) fn ocr_raster(raster: &RgbImage) -> Result<Vec<OcrBox>> {
+    if OCR.get().is_none() {
+        let engine = crate::build_ocr_from_paths(
+            &crate::resolve_near_exe("models/pp-ocrv5_mobile_det.onnx"),
+            &crate::resolve_near_exe("models/pp-ocrv5_mobile_rec.onnx"),
+            &crate::resolve_near_exe("models/ppocrv5_dict.txt"),
+        )?;
+        let _ = OCR.set(Mutex::new(engine));
+    }
+    let results = OCR
+        .get()
+        .context("OCR unavailable")?
+        .lock()
+        .map_err(|_| anyhow::anyhow!("OCR worker failed"))?
+        .predict(&[raster.clone()])
+        .context("image OCR failed")?;
+    let result = results
+        .into_iter()
+        .next()
+        .context("OCR returned no result")?;
+    let mut boxes = Vec::with_capacity(result.text_regions.len());
+    for r in result.text_regions {
+        let (value, confidence) = r
+            .text_with_confidence()
+            .context("unrecognized text region")?;
+        let points = &r.bounding_box.points;
+        if points.len() < 4
+            || points.iter().any(|p| {
+                !p.x.is_finite()
+                    || !p.y.is_finite()
+                    || p.x < 0.0
+                    || p.y < 0.0
+                    || p.x > raster.width() as f32
+                    || p.y > raster.height() as f32
+            })
+        {
+            bail!("invalid OCR geometry");
+        }
+        let x0 = points
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as u32;
+        let y0 = points
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as u32;
+        let x1 = points.iter().map(|p| p.x).fold(0.0, f32::max).ceil() as u32;
+        let y1 = points.iter().map(|p| p.y).fold(0.0, f32::max).ceil() as u32;
+        if x0 >= x1 || y0 >= y1 {
+            bail!("empty OCR geometry");
+        }
+        boxes.push(OcrBox {
+            text: value.to_string(),
+            confidence,
+            rect: (x0, y0, x1, y1),
+        });
+    }
+    Ok(boxes)
 }
 
 fn check_png_static(bytes: &[u8]) -> Result<()> {
@@ -244,73 +316,24 @@ pub fn sanitize(
     }
     let bytes = fs::read(input)?;
     let mut raster = validate_and_decode(&bytes)?;
-    if OCR.get().is_none() {
-        let engine = crate::build_ocr_from_paths(
-            &crate::resolve_near_exe("models/pp-ocrv5_mobile_det.onnx"),
-            &crate::resolve_near_exe("models/pp-ocrv5_mobile_rec.onnx"),
-            &crate::resolve_near_exe("models/ppocrv5_dict.txt"),
-        )?;
-        let _ = OCR.set(Mutex::new(engine));
-    }
-    let results = OCR
-        .get()
-        .context("OCR unavailable")?
-        .lock()
-        .map_err(|_| anyhow::anyhow!("OCR worker failed"))?
-        .predict(&[raster.clone()])
-        .context("image OCR failed")?;
-    let result = results
-        .into_iter()
-        .next()
-        .context("OCR returned no result")?;
-    if result.text_regions.is_empty() {
+    let ocr_boxes = ocr_raster(&raster)?;
+    if ocr_boxes.is_empty() {
         bail!("OCR found no readable text; image requires review");
     }
     let mut text = String::new();
     let mut regions = Vec::new();
     let mut offset = 0usize;
-    for r in result.text_regions {
-        let (value, confidence) = r
-            .text_with_confidence()
-            .context("unrecognized text region")?;
-        if !confidence.is_finite() || confidence < 0.85 || value.trim().is_empty() {
+    for b in ocr_boxes {
+        if !b.confidence.is_finite() || b.confidence < 0.85 || b.text.trim().is_empty() {
             bail!("OCR confidence is insufficient; image requires review");
         }
-        let points = &r.bounding_box.points;
-        if points.len() < 4
-            || points.iter().any(|p| {
-                !p.x.is_finite()
-                    || !p.y.is_finite()
-                    || p.x < 0.0
-                    || p.y < 0.0
-                    || p.x > raster.width() as f32
-                    || p.y > raster.height() as f32
-            })
-        {
-            bail!("invalid OCR geometry");
-        }
-        let x0 = points
-            .iter()
-            .map(|p| p.x)
-            .fold(f32::INFINITY, f32::min)
-            .floor() as u32;
-        let y0 = points
-            .iter()
-            .map(|p| p.y)
-            .fold(f32::INFINITY, f32::min)
-            .floor() as u32;
-        let x1 = points.iter().map(|p| p.x).fold(0.0, f32::max).ceil() as u32;
-        let y1 = points.iter().map(|p| p.y).fold(0.0, f32::max).ceil() as u32;
-        if x0 >= x1 || y0 >= y1 {
-            bail!("empty OCR geometry");
-        }
-        let len = value.encode_utf16().count();
+        let len = b.text.encode_utf16().count();
         regions.push(Region {
             start: offset,
             end: offset + len,
-            rect: (x0, y0, x1, y1),
+            rect: b.rect,
         });
-        text.push_str(value);
+        text.push_str(&b.text);
         text.push('\n');
         offset += len + 1;
     }
