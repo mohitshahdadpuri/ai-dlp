@@ -1462,6 +1462,12 @@ mod tests {
             "20 BH 1234 AB",
             "22 BH 1234 IO",
             "81 CD 1234",
+            "zz 12 ab 1234",
+            "mh 99 ab 1234",
+            "mh 12 ab 0000",
+            "20 bh 1234 ab",
+            "22 bh 1234 io",
+            "81 cd 1234",
             "DE88370400440532013000",
             "AB001234567890123",
         ] {
@@ -1470,10 +1476,17 @@ mod tests {
         }
         for (text, detector) in [
             ("MH 12 AB 1234", "Vehicle"),
+            ("vehicle mh 12 ab 1234 parked", "Vehicle"),
+            ("my car number is Mh 12 Ab 1234", "Vehicle"),
             ("MH12AB1234", "Vehicle"),
             ("DL 1C AB 1234", "Vehicle"),
+            ("dl 1c ab 1234", "Vehicle"),
             ("22 BH 1234 AB", "Vehicle"),
+            ("vehicle 22 bh 1234 ab parked", "Vehicle"),
+            ("22 Bh 1234 Ab", "Vehicle"),
             ("77 CD 1234", "Vehicle"),
+            ("77 cd 1234", "Vehicle"),
+            ("77 Cd 1234", "Vehicle"),
             ("DE89370400440532013000", "International A/C"),
             ("DE89 3704 0044 0532 0130 00", "International A/C"),
         ] {

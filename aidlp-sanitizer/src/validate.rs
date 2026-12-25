@@ -265,6 +265,9 @@ fn parse_ascii_u16(bytes: &[u8]) -> Option<u16> {
 /// - Diplomatic: `NNN (CD|CC|UN) ####` (valid mission code, number starts 1-9)
 /// - Standard state + RTO district: `SS D[D] S{1,3} ####` (`####` != 0000)
 fn vehicle(value: &[u8]) -> bool {
+    let upper = value.to_ascii_uppercase();
+    let value = upper.as_slice();
+
     // 1. BH-series: 10 compact chars (e.g. 22BH1234AB)
     if value.len() == 10 && &value[2..4] == b"BH" {
         let Some(year) = parse_ascii_u16(&value[..2]) else {
@@ -572,6 +575,18 @@ mod tests {
             "102CC12",
             "42 UN 5",
             "160 CD 99",
+            "mh 12 ab 1234",
+            "Mh 12 Ab 1234",
+            "mh12ab1234",
+            "mh-12-ab-1234",
+            "dl 1c ab 1234",
+            "22 bh 1234 ab",
+            "22 Bh 1234 Ab",
+            "22bh1234ab",
+            "77 cd 1234",
+            "77 Cd 1234",
+            "102cc12",
+            "42 un 5",
         ] {
             assert!(Validator::Vehicle.accepts(ok), "{ok}");
         }
@@ -588,6 +603,15 @@ mod tests {
             "999 UN 12",     // out-of-range mission code
             "77 CD 0",       // zero diplomatic number
             "77 CD 0123",    // leading zero diplomatic number
+            "zz 12 ab 1234", // lowercase unknown state
+            "mh 99 ab 1234", // lowercase out-of-range RTO district
+            "mh 12 ab 0000", // lowercase zero registration digits
+            "20 bh 1234 ab", // lowercase year before BH rollout
+            "22 bh 0000 ab", // lowercase zero BH number
+            "22 bh 1234 io", // lowercase forbidden I/O letters in BH
+            "22 Bh 1234 iA", // mixed-case forbidden I letter in BH
+            "81 cd 1234",    // lowercase invalid mission code
+            "77 cd 0123",    // lowercase leading zero diplomatic number
         ] {
             assert!(!Validator::Vehicle.accepts(bad), "{bad}");
         }
