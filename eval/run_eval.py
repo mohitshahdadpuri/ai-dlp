@@ -25,10 +25,12 @@ def normalized(value):
     return " ".join(unicodedata.normalize("NFC", value).casefold().split())
 
 
+def canonical_type(kind):
+    return "CreditCard" if kind in CARD_ALIASES else kind
+
+
 def canonical(kind, value):
-    if kind in CARD_ALIASES:
-        kind = "CreditCard"
-    return kind, normalized(value)
+    return canonical_type(kind), normalized(value)
 
 
 def ratio(n, d):
@@ -49,7 +51,7 @@ def score_sets(counts, want, got, key):
             counts[key(item)][index] += 1
 
 
-def score(rows, scans, show_errors):
+def score(rows, scans, show_errors, scored_types_override=None):
     entities = defaultdict(lambda: [0, 0, 0])
     context = {kind: [0, 0, 0] for kind in CONTEXT}
     clean = clean_fp = context_clean = context_clean_fp = 0
@@ -57,33 +59,57 @@ def score(rows, scans, show_errors):
     times = []
     statuses = Counter()
     context_statuses = Counter()
+    used_scored_types = set()
+    any_scored_filter = False
+    is_external = any(bool(r.get("source_dataset")) for r in rows)
+    cli_allowed = ({canonical_type(t) for t in scored_types_override}
+                   if scored_types_override is not None else None)
     for row, (reply, latency) in zip(rows, scans, strict=True):
         times.append(latency)
         statuses[reply["llm"]["status"]] += 1
         report = reply.get("context", {})
         context_statuses[report.get("status", "absent")] += 1
+        row_scored = row.get("scored_types")
+        if cli_allowed is not None:
+            allowed = cli_allowed
+        elif row_scored is not None:
+            allowed = {canonical_type(t) for t in row_scored}
+        else:
+            allowed = None
+        if allowed is not None:
+            any_scored_filter = True
+            used_scored_types.update(allowed)
         gold = {canonical(e["type"], e["value"]) for e in row["entities"]}
         found = {canonical(m["pattern"], m["value"]) for m in reply["matches"] if "value" in m}
         expected_context = set(row.get("context_categories", []))
         actual_context = {finding["pattern"] for finding in report.get("findings", [])}
+        if allowed is not None:
+            gold = {item for item in gold if item[0] in allowed}
+            found = {item for item in found if item[0] in allowed}
+            expected_context = {item for item in expected_context if item in allowed}
+            actual_context = {item for item in actual_context if item in allowed}
 
         score_sets(entities, gold, found, lambda item: item[0])
         score_sets(context, expected_context, actual_context, lambda item: item)
         if not gold and not expected_context:
             clean += 1
-            clean_fp += bool(reply["matches"] or reply["warnings"] or actual_context)
+            if allowed is not None:
+                clean_fp += bool(found or actual_context)
+            else:
+                clean_fp += bool(reply["matches"] or reply["warnings"] or actual_context)
         if not expected_context:
             context_clean += 1
             context_clean_fp += bool(actual_context)
         if case := row.get("checksum"):
             kind, value = canonical(case["type"], case["value"])
-            if case["valid"]:
-                valid += 1
-                valid_hits += (kind, value) in found
-            else:
-                invalid += 1
-                # A value returned under another label still flags the bad checksum.
-                invalid_hits += any(candidate == value for _, candidate in found)
+            if allowed is None or kind in allowed:
+                if case["valid"]:
+                    valid += 1
+                    valid_hits += (kind, value) in found
+                else:
+                    invalid += 1
+                    # A value returned under another label still flags the bad checksum.
+                    invalid_hits += any(candidate == value for _, candidate in found)
         if show_errors and (gold != found or expected_context != actual_context):
             print(json.dumps(dict(id=row["id"], missed=sorted(gold - found),
                                   extra=sorted(found - gold),
@@ -96,7 +122,11 @@ def score(rows, scans, show_errors):
 
     context_enabled = context_statuses.keys() != {"absent"}
     return dict(
-        prompts=len(rows), entity_types={kind: metrics(*counts) for kind, counts in sorted(entities.items())},
+        prompts=len(rows),
+        external=is_external,
+        clean_fp_gated=not is_external,
+        scored_types=sorted(used_scored_types) if any_scored_filter else None,
+        entity_types={kind: metrics(*counts) for kind, counts in sorted(entities.items())},
         address=metrics(*entities["Address"]),
         personal=aggregate(entities, PERSONAL),
         clean_false_positives=rate(clean_fp, clean),
@@ -118,11 +148,14 @@ def print_table(report):
         print(f"| {name} | {percent(item['precision'])} | {percent(item['recall'])} | "
               f"{item['tp']} | {item['fp']} | {item['fn']} |")
 
-    def print_rate(name, item):
-        print(f"- {name} {percent(item['rate'])} ({item['hits']}/{item['total']})")
+    def print_rate(name, item, suffix=""):
+        print(f"- {name} {percent(item['rate'])} ({item['hits']}/{item['total']}){suffix}")
 
     latency = report["latency_ms"]
-    print(f"\n{report['engine']} / {report['split']} · {report['prompts']} prompts")
+    tag = " [external]" if report.get("external") else ""
+    print(f"\n{report['engine']} / {report['split']} · {report['prompts']} prompts{tag}")
+    if report.get("scored_types"):
+        print(f"Scored types ({len(report['scored_types'])}): {', '.join(report['scored_types'])}")
     print("\n| Type | Precision | Recall | TP | FP | FN |")
     print("|---|---:|---:|---:|---:|---:|")
     for kind, item in report["entity_types"].items():
@@ -134,7 +167,8 @@ def print_table(report):
             print_metrics(f"Tier 2 {kind}", item)
         print_metrics("Tier 2 overall", context["overall"])
     print()
-    print_rate("Clean prompts flagged", report["clean_false_positives"])
+    clean_suffix = "" if report.get("clean_fp_gated", True) else " [reported, not gated]"
+    print_rate("Clean prompts flagged", report["clean_false_positives"], clean_suffix)
     print_rate("Valid checksum recall", report["checksum_valid_recall"])
     print_rate("Invalid checksums flagged", report["checksum_invalid_false_positives"])
     if context:
@@ -150,6 +184,8 @@ def main(default_engine="llm"):
     parser.add_argument("--exe", type=Path, default=DEFAULT_EXE)
     parser.add_argument("--models", nargs="+", help="Ollama model overrides for the host's llm engine")
     parser.add_argument("--dataset", type=Path, default=ROOT / "eval" / "prompts.jsonl")
+    parser.add_argument("--scored-types", nargs="+",
+                        help="override per-row scored_types filter (limits gold, found, and clean checks)")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON instead of the table")
     parser.add_argument("--show-errors", action="store_true", help="emit mismatches to stderr")
     parser.add_argument("--baseline-regex", action="store_true",
@@ -167,8 +203,10 @@ def main(default_engine="llm"):
     results = []
     for model in args.models or [None]:
         scans = scan_rows(args.exe, args.engine, rows, baseline_regex=args.baseline_regex, model=model)
-        report = score(rows, scans, args.show_errors)
-        report.update(engine=args.engine, split=args.split, model=model)
+        report = score(rows, scans, args.show_errors, scored_types_override=args.scored_types)
+        dataset_path = args.dataset.resolve()
+        report.update(engine=args.engine, split=args.split, model=model,
+                      dataset=str(dataset_path.relative_to(ROOT)) if dataset_path.is_relative_to(ROOT) else dataset_path.name)
         results.append(report)
         if not args.json:
             print_table(report)
