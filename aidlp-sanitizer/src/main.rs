@@ -626,8 +626,28 @@ fn classify_text_for_host(text: &str) -> Option<(String, f32)> {
 
 /// One entry parsed out of patterns.json — either a regex or a keyword list.
 enum PatternEntry {
-    Regex(String, String, String, bool), // label, detector, pattern, opt_in
+    Regex {
+        label: String,
+        detector: String,
+        pattern: String,
+        validator: Option<validate::Validator>,
+        min_entropy: Option<f64>,
+        opt_in: bool,
+    },
     Keyword(KeywordDef),
+}
+
+/// Compiled regex pattern in a [`PatternSet`], sharing validator and entropy
+/// filtering with prompt scanning (`text_scan.rs`).
+#[derive(Clone)]
+struct RegexPattern {
+    label: String,
+    detector: String,
+    re: Regex,
+    value_group: bool,
+    validator: Option<validate::Validator>,
+    min_entropy: Option<f64>,
+    opt_in: bool,
 }
 
 /// Raw keyword-list config parsed from a patterns.json entry, before the
@@ -654,9 +674,12 @@ struct KeywordPattern {
 fn load_pattern_entries_from_json(path: &str) -> Result<Vec<PatternEntry>> {
     let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read patterns file '{}'", path))?;
+    load_pattern_entries_from_str(&content)
+        .with_context(|| format!("Invalid JSON in patterns file '{}'", path))
+}
 
-    let entries: serde_json::Value = serde_json::from_str(&content)
-        .with_context(|| format!("Invalid JSON in patterns file '{}'", path))?;
+fn load_pattern_entries_from_str(content: &str) -> Result<Vec<PatternEntry>> {
+    let entries: serde_json::Value = serde_json::from_str(content)?;
 
     let arr = entries.as_array()
         .ok_or_else(|| anyhow::anyhow!("patterns.json must be a JSON array"))?;
@@ -677,8 +700,23 @@ fn load_pattern_entries_from_json(path: &str) -> Result<Vec<PatternEntry>> {
             .to_string();
 
         if let Some(pattern) = entry.get("pattern").and_then(|v| v.as_str()) {
+            let validator = entry.get("validate").and_then(|v| v.as_str()).and_then(|value| {
+                let parsed = validate::Validator::from_name(value, &detector);
+                if parsed.is_none() {
+                    hlog!(LOG_WARN, "pattern {detector}: ignoring unknown validator {value:?}");
+                }
+                parsed
+            });
+            let min_entropy = validate::parse_min_entropy(entry, &detector);
             let opt_in = entry.get("optIn").and_then(|v| v.as_bool()).unwrap_or(false);
-            out.push(PatternEntry::Regex(label, detector, pattern.to_string(), opt_in));
+            out.push(PatternEntry::Regex {
+                label,
+                detector,
+                pattern: pattern.to_string(),
+                validator,
+                min_entropy,
+                opt_in,
+            });
         } else if let Some(file_path) = entry.get("filePath").and_then(|v| v.as_str()) {
             let case_sensitive = entry.get("CaseSensitive")
                 .and_then(|v| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))
@@ -762,7 +800,7 @@ fn match_keywords(text: &str, patterns: &[KeywordPattern]) -> Vec<PatternMatch> 
 
 pub struct PatternSet {
     set:              RegexSet,
-    patterns:         Vec<(String, String, Regex, bool)>,
+    patterns:         Vec<RegexPattern>,
     keyword_patterns: Vec<KeywordPattern>,
 }
 
@@ -775,26 +813,52 @@ impl PatternSet {
         filter_labels: Option<&std::collections::HashSet<&str>>,
     ) -> Result<Self> {
         let raw = load_pattern_entries_from_json(json_path)?;
+        Self::from_entries(raw, filter_labels)
+    }
 
+    #[cfg(test)]
+    pub fn from_json_str(
+        json_src: &str,
+        filter_labels: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<Self> {
+        let raw = load_pattern_entries_from_str(json_src)?;
+        Self::from_entries(raw, filter_labels)
+    }
+
+    fn from_entries(
+        raw: Vec<PatternEntry>,
+        filter_labels: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<Self> {
         let explicit_filter = filter_labels.is_some();
         let filtered: Vec<PatternEntry> = raw.into_iter()
             .filter(|entry| {
                 let (label, detector) = match entry {
-                    PatternEntry::Regex(label, detector, _, _) => (label.as_str(), detector.as_str()),
-                    PatternEntry::Keyword(def)                 => (def.label.as_str(), def.detector.as_str()),
+                    PatternEntry::Regex { label, detector, .. } => (label.as_str(), detector.as_str()),
+                    PatternEntry::Keyword(def)                  => (def.label.as_str(), def.detector.as_str()),
                 };
                 filter_labels.map_or(true, |set| set.contains(label) || set.contains(detector))
             })
             .collect();
 
-        let mut patterns: Vec<(String, String, Regex, bool)> = Vec::new();
+        let mut patterns: Vec<RegexPattern> = Vec::new();
         let mut keyword_patterns: Vec<KeywordPattern> = Vec::new();
 
         for entry in filtered {
             match entry {
-                PatternEntry::Regex(label, detector, pat, opt_in) => {
-                    match Regex::new(&pat) {
-                        Ok(r)  => patterns.push((label, detector, r, opt_in && !explicit_filter)),
+                PatternEntry::Regex { label, detector, pattern, validator, min_entropy, opt_in } => {
+                    match Regex::new(&pattern) {
+                        Ok(re) => {
+                            let value_group = re.capture_names().any(|g| g == Some("value"));
+                            patterns.push(RegexPattern {
+                                label,
+                                detector,
+                                re,
+                                value_group,
+                                validator,
+                                min_entropy,
+                                opt_in: opt_in && !explicit_filter,
+                            });
+                        }
                         Err(e) => eprintln!("Warning: skipping pattern '{}': {}", label, e),
                     }
                 }
@@ -821,7 +885,7 @@ impl PatternSet {
         }
 
         let valid_pats: Vec<&str> = patterns.iter()
-            .map(|(_, _, re, _)| re.as_str())
+            .map(|p| p.re.as_str())
             .collect();
 
         let set = RegexSet::new(&valid_pats)
@@ -831,20 +895,20 @@ impl PatternSet {
     }
 
     pub fn filter_by_policies(&self, policies: &text_scan::PolicyIndex) -> Self {
-        let patterns: Vec<(String, String, Regex, bool)> = self
+        let patterns: Vec<RegexPattern> = self
             .patterns
             .iter()
-            .filter(|(_, detector, _, opt_in)| {
-                if *opt_in {
-                    policies.is_explicitly_enabled(detector)
-                        && policies.should_sanitize_detector(detector)
+            .filter(|p| {
+                if p.opt_in {
+                    policies.is_explicitly_enabled(&p.detector)
+                        && policies.should_sanitize_detector(&p.detector)
                 } else {
-                    policies.should_sanitize_detector(detector)
+                    policies.should_sanitize_detector(&p.detector)
                 }
             })
-            .map(|(label, detector, re, _)| (label.clone(), detector.clone(), re.clone(), false))
+            .map(|p| RegexPattern { opt_in: false, ..p.clone() })
             .collect();
-        let valid_pats: Vec<&str> = patterns.iter().map(|(_, _, re, _)| re.as_str()).collect();
+        let valid_pats: Vec<&str> = patterns.iter().map(|p| p.re.as_str()).collect();
         let set = RegexSet::new(&valid_pats).expect("RegexSet build failed");
         let keyword_patterns: Vec<KeywordPattern> = self
             .keyword_patterns
@@ -1828,11 +1892,14 @@ fn match_full_text(
 
     // Phase 2: run only the patterns that fired, across the full text
     for idx in matching_indices {
-        let (label, _detector, re, opt_in) = &ps.patterns[idx];
-        if *opt_in {
+        let p = &ps.patterns[idx];
+        if p.opt_in {
             continue;
         }
-        for m in re.find_iter(text) {
+        for m in validate::regex_findings(&p.re, text, p.value_group) {
+            let Some(m) = validate::filter_match(&p.re, text, m, p.validator, p.min_entropy) else {
+                continue;
+            };
             let nl = newline_index.get_or_insert_with(|| build_newline_index(text));
             let line_no = line_number_at(nl, m.start());
 
@@ -1843,11 +1910,11 @@ fn match_full_text(
             };
 
             hits.push(PatternMatch {
-                label:          label.clone(),
+                label:          p.label.clone(),
                 matched_text:   m.as_str().to_string(),
                 source,
                 is_image_match,
-                regex:          re.as_str().to_string(),
+                regex:          p.re.as_str().to_string(),
             });
         }
     }
@@ -3909,19 +3976,20 @@ fn collect_spans(text: &str, ps: &PatternSet, include_keywords: bool) -> Vec<Red
 
     // Phase 1: RegexSet screen -> Phase 2: targeted extraction (same as scan).
     for idx in ps.set.matches(text).into_iter() {
-        let (label, detector, re, opt_in) = &ps.patterns[idx];
-        if *opt_in {
+        let p = &ps.patterns[idx];
+        if p.opt_in {
             continue;
         }
-        for m in re.find_iter(text) {
-            if m.start() != m.end() {
-                spans.push(RedSpan {
-                    start: m.start(),
-                    end: m.end(),
-                    label: label.clone(),
-                    detector: detector.clone(),
-                });
-            }
+        for m in validate::regex_findings(&p.re, text, p.value_group) {
+            let Some(m) = validate::filter_match(&p.re, text, m, p.validator, p.min_entropy) else {
+                continue;
+            };
+            spans.push(RedSpan {
+                start: m.start(),
+                end: m.end(),
+                label: p.label.clone(),
+                detector: p.detector.clone(),
+            });
         }
     }
 
@@ -3954,7 +4022,18 @@ fn collect_spans(text: &str, ps: &PatternSet, include_keywords: bool) -> Vec<Red
 
     // Earliest first; at the same start keep the widest span.
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
-    spans
+    // Dedupe overlapping/nested spans (e.g. overlapping secret rules or
+    // `Password` matching the same value as a prefix-anchored `ApiKey` rule).
+    let mut deduped: Vec<RedSpan> = Vec::with_capacity(spans.len());
+    for sp in spans {
+        if let Some(last) = deduped.last() {
+            if sp.start < last.end {
+                continue;
+            }
+        }
+        deduped.push(sp);
+    }
+    deduped
 }
 
 /// Turn one matched value into its redacted replacement.
@@ -5352,11 +5431,19 @@ mod office_tests {
             ("Credit card num", "CreditCard", r"\b\d{13,19}\b"),
             ("PAN", "PAN", r"\b([A-Z]{3}[CPHFATBLJG][A-Z]\d{4}[A-Z])\b"),
         ];
-        let patterns: Vec<(String, String, Regex, bool)> = raw
+        let patterns: Vec<RegexPattern> = raw
             .iter()
-            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap(), false))
+            .map(|(l, d, p)| RegexPattern {
+                label: l.to_string(),
+                detector: d.to_string(),
+                re: Regex::new(p).unwrap(),
+                value_group: false,
+                validator: None,
+                min_entropy: None,
+                opt_in: false,
+            })
             .collect();
-        let set = RegexSet::new(patterns.iter().map(|(_, _, r, _)| r.as_str())).unwrap();
+        let set = RegexSet::new(patterns.iter().map(|p| p.re.as_str())).unwrap();
         PatternSet { set, patterns, keyword_patterns: Vec::new() }
     }
 
@@ -5504,11 +5591,19 @@ mod archive_tests {
 
     fn patterns() -> PatternSet {
         let raw = [("PAN", "PAN", r"\b([A-Z]{5}\d{4}[A-Z])\b")];
-        let patterns: Vec<(String, String, Regex, bool)> = raw
+        let patterns: Vec<RegexPattern> = raw
             .iter()
-            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap(), false))
+            .map(|(l, d, p)| RegexPattern {
+                label: l.to_string(),
+                detector: d.to_string(),
+                re: Regex::new(p).unwrap(),
+                value_group: false,
+                validator: None,
+                min_entropy: None,
+                opt_in: false,
+            })
             .collect();
-        let set = RegexSet::new(patterns.iter().map(|(_, _, r, _)| r.as_str())).unwrap();
+        let set = RegexSet::new(patterns.iter().map(|p| p.re.as_str())).unwrap();
         PatternSet { set, patterns, keyword_patterns: Vec::new() }
     }
 
@@ -5635,11 +5730,19 @@ mod archive_tests {
             ("IPv4 Address", "IPv4", r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"),
             ("Postal code", "Postal", r"\b(\d{3}\s?\d{3})\b"),
         ];
-        let patterns: Vec<(String, String, Regex, bool)> = raw
+        let patterns: Vec<RegexPattern> = raw
             .iter()
-            .map(|(l, d, p)| (l.to_string(), d.to_string(), Regex::new(p).unwrap(), false))
+            .map(|(l, d, p)| RegexPattern {
+                label: l.to_string(),
+                detector: d.to_string(),
+                re: Regex::new(p).unwrap(),
+                value_group: false,
+                validator: None,
+                min_entropy: None,
+                opt_in: false,
+            })
             .collect();
-        let set = RegexSet::new(patterns.iter().map(|(_, _, r, _)| r.as_str())).unwrap();
+        let set = RegexSet::new(patterns.iter().map(|p| p.re.as_str())).unwrap();
         let ps = PatternSet { set, patterns, keyword_patterns: Vec::new() };
 
         let policies = text_scan::PolicyIndex::from_json(Some(&serde_json::json!([
@@ -5703,7 +5806,15 @@ mod archive_tests {
     #[test]
     fn opt_in_pattern_set_entry_skips_unless_explicitly_enabled() {
         let uuid_pat = r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})\b";
-        let patterns = vec![("UUID".to_string(), "UUID".to_string(), Regex::new(uuid_pat).unwrap(), true)];
+        let patterns = vec![RegexPattern {
+            label: "UUID".to_string(),
+            detector: "UUID".to_string(),
+            re: Regex::new(uuid_pat).unwrap(),
+            value_group: false,
+            validator: None,
+            min_entropy: None,
+            opt_in: true,
+        }];
         let set = RegexSet::new([uuid_pat]).unwrap();
         let ps = PatternSet { set, patterns, keyword_patterns: Vec::new() };
         let sample = "req 550e8400-e29b-41d4-a716-446655440000";
@@ -5727,5 +5838,47 @@ mod archive_tests {
         let (_, n_enabled, dets) = sanitize_text_with_detectors(sample, &enabled, RedactMode::Mask, '*', false);
         assert_eq!(n_enabled, 1);
         assert_eq!(dets, vec!["UUID".to_string()]);
+    }
+
+    #[test]
+    fn shipped_patterns_build_pattern_set_without_panic() {
+        let src = include_str!("../patterns.json");
+        let ps = PatternSet::from_json_str(src, None).expect("shipped patterns.json must build PatternSet");
+        assert!(!ps.is_empty());
+        assert_eq!(ps.patterns.len(), 104);
+    }
+
+    #[test]
+    fn pattern_set_enforces_validators_value_group_and_min_entropy() {
+        let spec = r#"[
+            { "label": "HighEnt", "detector": "ApiKey", "minEntropy": 3.5, "pattern": "\\btok_[A-Za-z0-9]{16}\\b" },
+            { "label": "Pass", "detector": "Password", "validate": "secret", "pattern": "(?i)\\bpassword=(?P<value>[^\\s]+)" },
+            { "label": "Aadhaar", "detector": "Aadhar", "validate": "verhoeff", "pattern": "\\b[2-9]\\d{11}\\b" }
+        ]"#;
+        let ps = PatternSet::from_json_str(spec, None).unwrap();
+
+        // Low-entropy token, masked password, and invalid Verhoeff must be dropped.
+        let low = "tok_aaaaaaaaaaaaaaaa password=******** 234567890123";
+        assert!(collect_spans(low, &ps, false).is_empty());
+        assert!(match_full_text(low, "", &ps, false).is_empty());
+
+        // High-entropy token, real password (value group only), and valid Verhoeff pass.
+        let high = "tok_0123456789abcdef password=S3cr3tPass 234567890124";
+        let (clean, count, dets) = sanitize_text_with_detectors(high, &ps, RedactMode::Mask, '*', false);
+        assert_eq!(count, 3);
+        assert_eq!(dets, vec!["ApiKey", "Password", "Aadhar"]);
+        assert_eq!(clean, "******************** password=********** ************");
+        let hits = match_full_text(high, "", &ps, false);
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().any(|h| h.matched_text == "S3cr3tPass"));
+
+        // Shipped PatternSet dedupes overlapping `api_key = gsk_...` to one ApiKey span.
+        let shipped = PatternSet::from_json_str(include_str!("../patterns.json"), None).unwrap();
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let gsk_body: String = (0..52).map(|i| alphabet[(i * 11) % alphabet.len()] as char).collect();
+        let sample = format!("api_key = gsk_{gsk_body}");
+        let spans = collect_spans(&sample, &shipped, false);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].detector, "ApiKey");
     }
 }

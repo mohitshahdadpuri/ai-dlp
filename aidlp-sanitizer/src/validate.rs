@@ -1,7 +1,9 @@
 //! Checks for regex candidates. Separators affect neither the checksum nor the
 //! identifier length, and the caller keeps the original span for policy.
 
+use regex::{Match, Regex};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Validator {
@@ -66,6 +68,97 @@ impl Validator {
             Self::Secret => unreachable!("checked above"),
         }
     }
+}
+
+/// Shannon entropy in bits per Unicode scalar value (`0.0` for empty input).
+/// Counting `.chars()` instead of raw UTF-8 bytes avoids inflating entropy on
+/// multi-byte scripts such as Devanagari.
+pub(crate) fn shannon_entropy(value: &str) -> f64 {
+    let mut counts: HashMap<char, usize> = HashMap::new();
+    let mut total: usize = 0;
+    for ch in value.chars() {
+        *counts.entry(ch).or_insert(0) += 1;
+        total += 1;
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let total_f = total as f64;
+    counts.values().fold(0.0, |acc, &count| {
+        let p = count as f64 / total_f;
+        acc - p * p.log2()
+    })
+}
+
+/// Parse an optional JSON `"minEntropy"` threshold, ignoring `NaN`, infinite,
+/// or negative values with a warning (matching unknown-validator handling).
+pub(crate) fn parse_min_entropy(entry: &serde_json::Value, name: &str) -> Option<f64> {
+    let raw = entry.get("minEntropy")?;
+    let Some(val) = raw.as_f64() else {
+        hlog!(crate::LOG_WARN, "pattern {name}: ignoring non-numeric minEntropy {raw:?}");
+        return None;
+    };
+    if !val.is_finite() || val < 0.0 {
+        hlog!(crate::LOG_WARN, "pattern {name}: ignoring invalid minEntropy {val}");
+        return None;
+    }
+    Some(val)
+}
+
+/// Extract findings for `re` in `text`. When `value_group` is true, only the
+/// named `(?P<value>...)` capture is returned so prefixes and delimiters stay
+/// untouched and do not skew entropy or validator checks.
+pub(crate) fn regex_findings<'t>(re: &Regex, text: &'t str, value_group: bool) -> Vec<Match<'t>> {
+    if value_group {
+        re.captures_iter(text)
+            .filter_map(|caps| caps.name("value").or_else(|| caps.get(0)))
+            .collect()
+    } else {
+        re.find_iter(text).collect()
+    }
+}
+
+/// Shared post-match filter used by both prompt scanning (`text_scan.rs`) and
+/// file scanning (`main.rs`). Enforces non-emptiness, the optional checksum /
+/// shape `validator` (with shorter-span retry for card numbers / IMEIs), and
+/// the opt-in `min_entropy` floor.
+pub(crate) fn filter_match<'t>(
+    re: &Regex,
+    text: &'t str,
+    m: Match<'t>,
+    validator: Option<Validator>,
+    min_entropy: Option<f64>,
+) -> Option<Match<'t>> {
+    if m.is_empty() {
+        return None;
+    }
+    let accepted = match validator {
+        None => m,
+        Some(v) if v.accepts(m.as_str()) => m,
+        Some(v) if v.retries_shorter_span() => {
+            let value = m.as_str();
+            let cuts = value.char_indices().filter(|&(at, c)| {
+                !c.is_ascii_alphanumeric()
+                    && value[..at].ends_with(|p: char| p.is_ascii_alphanumeric())
+            });
+            cuts.rev().map(|(at, _)| m.start() + at).find_map(|cut| {
+                // `find_at` on the prefix keeps offsets into `text` and sees the
+                // text before the match, so `\b` behaves as in the full scan.
+                let shorter = re.find_at(&text[..cut], m.start())?;
+                (shorter.start() == m.start()
+                    && shorter.end() == cut
+                    && v.accepts(shorter.as_str()))
+                .then_some(shorter)
+            })?
+        }
+        Some(_) => return None,
+    };
+    if let Some(threshold) = min_entropy {
+        if shannon_entropy(accepted.as_str()) < threshold {
+            return None;
+        }
+    }
+    Some(accepted)
 }
 
 fn aadhaar(value: &[u8]) -> bool {
@@ -662,5 +755,43 @@ mod tests {
         ] {
             assert!(!Validator::Crypto.accepts(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn shannon_entropy_handles_empty_repeated_uniform_and_unicode() {
+        assert_eq!(shannon_entropy(""), 0.0);
+        assert_eq!(shannon_entropy("aaaaaa"), 0.0);
+        let uniform16 = "0123456789abcdef";
+        assert!((shannon_entropy(uniform16) - 4.0).abs() < 1e-12);
+        // Same 4 distinct Devanagari scalars repeated equally -> exactly 2.0 bits/char.
+        let devanagari = "आधार";
+        let repeated_dev = "अआइईअआइई";
+        assert!((shannon_entropy(repeated_dev) - 2.0).abs() < 1e-12);
+        assert!(shannon_entropy(devanagari) > 1.0 && shannon_entropy(devanagari) <= 2.0);
+        // Multi-byte UTF-8 single repeated char must still be 0.0.
+        assert_eq!(shannon_entropy("अअअअअ"), 0.0);
+        // `hunter2` stays accepted by Validator::Secret even though H < 3.0.
+        assert!(shannon_entropy("hunter2") < 3.0);
+        assert!(Validator::Secret.accepts("hunter2"));
+    }
+
+    #[test]
+    fn parse_min_entropy_ignores_invalid_values() {
+        assert_eq!(parse_min_entropy(&serde_json::json!({}), "x"), None);
+        assert_eq!(parse_min_entropy(&serde_json::json!({"minEntropy": 3.5}), "x"), Some(3.5));
+        assert_eq!(parse_min_entropy(&serde_json::json!({"minEntropy": 0.0}), "x"), Some(0.0));
+        assert_eq!(parse_min_entropy(&serde_json::json!({"minEntropy": -1.0}), "x"), None);
+        assert_eq!(parse_min_entropy(&serde_json::json!({"minEntropy": "3.5"}), "x"), None);
+    }
+
+    #[test]
+    fn filter_match_enforces_min_entropy_and_validator() {
+        let re = Regex::new(r"\btok_[A-Za-z0-9]{16}\b").unwrap();
+        let low = "tok_aaaaaaaaaaaaaaaa";
+        let high = "tok_0123456789abcdef";
+        let m_low = re.find(low).unwrap();
+        let m_high = re.find(high).unwrap();
+        assert!(filter_match(&re, low, m_low, None, Some(3.5)).is_none());
+        assert!(filter_match(&re, high, m_high, None, Some(3.5)).is_some());
     }
 }
